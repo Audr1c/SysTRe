@@ -1,0 +1,434 @@
+\chapter{Ordonnancement temps réel}
+\label{ch:ordo}
+
+Ce chapitre suit le cours de S.~Mancini. Une grande partie recoupe le chapitre 3 d'Ingo, qui est rappelé
+brièvement ; l'effort porte sur ce qui est nouveau (LST, DM traité en détail, serveurs, test d'acceptation) et
+sur la pratique des chronogrammes, qui est l'exercice type du DS.
+
+\section{Principes de l'ordonnancement\enspace\Vu}
+
+L'ordonnancement est le mécanisme qui alloue le processeur à une tâche. Il faut définir deux choses :
+\begin{itemize}
+  \item la \textbf{préemptivité} : la façon dont l'OS peut retirer le processeur à une tâche (\cref{fig:preempt}) ;
+  \item la \textbf{politique d'ordonnancement} : la règle qui choisit, parmi les tâches éligibles (prêtes),
+        celle qui obtient le processeur.
+\end{itemize}
+L'ordonnancement \emph{temps réel} étudie les politiques qui permettent de respecter des contraintes
+temporelles. Presque toutes reposent sur une notion de \textbf{priorité}, statique ou dynamique. Pour
+comparaison, le cours cite des politiques non temps réel :
+\begin{itemize}[nosep]
+  \item \textbf{priorité simple} : chaque tâche a une priorité distincte ;
+  \item \textbf{tourniquet} (\emph{round-robin}) : une file d'attente définit l'ordre, chaque tâche reçoit un quantum ;
+  \item \textbf{priorité + tourniquet} : une file par niveau de priorité (c'est SCHED\_RR, \cref{ch:linux}) ;
+  \item \textbf{priorité dynamique de type Unix BSD} : la priorité d'un processus se dégrade quand il consomme
+        du processeur et remonte quand il dort, ce qui favorise les processus interactifs ; c'est un objectif
+        d'équité, pas de respect d'échéances.
+\end{itemize}
+Les systèmes à \textbf{priorités statiques + tourniquet} sont les plus courants dans les RTOS : spécifier un
+système temps réel revient alors à \emph{régler les niveaux de priorité} des tâches, ce que font RM et DM.
+
+\section{Modèle de tâche périodique\enspace\Vu}
+
+\begin{rappel}{§3.3 et §3.4 (modèle de Liu et Layland)}
+Une tâche périodique $\tau_i(\Phi_i,T_i,C_i,D_i)$ libère une instance (\emph{job}) $\tau_{i,k}$ à chaque
+$r_{i,k}=\Phi_i+(k-1)T_i$, qui doit s'exécuter pendant $C_i$ avant son échéance absolue $d_{i,k}=r_{i,k}+D_i$.
+Hypothèses de base : tâches indépendantes et préemptibles, $D_i=T_i$, $\Phi_i=0$, surcoûts nuls, monoprocesseur.
+La notation courte $\tau_i(T_i,C_i)$ sous-entend $\Phi_i=0$ et $D_i=T_i$.
+\end{rappel}
+
+Le cours de SysTRe ajoute quelques paramètres utiles pour l'analyse (\cref{fig:modele}) :
+\begin{itemize}[nosep]
+  \item la \textbf{gigue d'activation} $J_i$ (\emph{release jitter}) : l'activation réelle peut arriver jusqu'à
+        $J_i$ après l'instant théorique (tick, latence d'interruption, \cref{sec:tick}) ;
+  \item le \textbf{pire temps de réponse} $R_i$ (noté $W_i$ chez Liu et Mancini) ;
+  \item la \textbf{durée maximale de blocage} $B_i$ due aux ressources partagées (\cref{ch:ressources}) ;
+  \item le \textbf{taux d'utilisation} $u_i=C_i/T_i$.
+\end{itemize}
+Une tâche telle que $D_i=T_i$ est dite \emph{à échéance sur requête} ; sinon, elle est \emph{à échéance arbitraire}.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.75cm,y=1cm,font=\footnotesize]
+\draw[->,axis] (0,0) -- (17.5,0) node[right] {$t$};
+\foreach \k in {0,...,17} {\draw[axis] (\k,0) -- (\k,-0.07); \node[below,font=\tiny,text=axis] at (\k,-0.03) {\k};}
+\draw[fill=tA] (2.6,0) rectangle (3.6,0.5); \draw[fill=tA] (4.4,0) rectangle (6,0.5);
+\draw[fill=tA] (10,0) rectangle (12.6,0.5);
+\draw[fill=tB!50,draw=black!40] (3.6,0) rectangle (4.4,0.5);
+\node[font=\scriptsize] at (4,0.25) {autre};
+\foreach \t in {2,10} \draw[rel] (\t,0) -- (\t,1.25);
+\draw[rel] (2.6,0) -- (2.6,0.85);
+\draw[dl] (8,1.25) -- (8,0); \draw[dl] (16,1.25) -- (16,0);
+\node[above] at (2,1.25) {$r_{i,1}$}; \node[above] at (10,1.25) {$r_{i,2}$};
+\node[above,bad] at (8,1.25) {$d_{i,1}$}; \node[above,bad] at (16,1.25) {$d_{i,2}$};
+\draw[decorate,decoration={brace,mirror,amplitude=4pt}] (0,-0.45) -- (2,-0.45) node[midway,below=4pt] {$\Phi_i$};
+\draw[decorate,decoration={brace,mirror,amplitude=4pt}] (2,-0.45) -- (10,-0.45) node[midway,below=4pt] {$T_i$};
+\draw[decorate,decoration={brace,amplitude=3pt}] (2,0.95) -- (2.6,0.95) node[midway,above=2pt,font=\scriptsize] {$J_i$};
+\draw[<->,thick,kth] (2,1.85) -- node[above] {$D_i$} (8,1.85);
+\draw[<->,thick,nouv!70!black] (2,-1.25) -- node[below] {$R_{i,1}$ (temps de réponse du job 1)} (6,-1.25);
+\node[align=center,font=\scriptsize] at (4.4,0.85) {$C_i = 1 + 1{,}6$};
+\end{tikzpicture}
+\caption{Paramètres d'une tâche périodique : phase $\Phi_i$, période $T_i$, échéance relative $D_i<T_i$,
+gigue d'activation $J_i$, durée d'exécution $C_i$ (ici préemptée une fois) et temps de réponse $R_{i,1}$.}
+\label{fig:modele}
+\end{figure}
+
+\begin{encadre}{Hyperpériode et condition nécessaire}
+Avec des phases nulles, l'ordonnancement se répète avec la période $H=\ppcm(T_1,\dots,T_n)$ ; il suffit donc
+de le simuler sur $[0,H]$ \ingo{§3.4.1}. Avec des phases, il faut simuler sur $[0,\max_i\Phi_i+2H]$. Quel que
+soit l'algorithme, une condition \emph{nécessaire} d'ordonnançabilité sur un processeur est
+\[ U=\sum_{i=1}^{n}\frac{C_i}{T_i}\leq 1. \]
+\end{encadre}
+
+\section{Les quatre algorithmes du cours}
+
+L'ordonnancement est réévalué à chaque activation ou fin de tâche (et, pour certains algorithmes, à chaque tick).
+On distingue :
+\begin{itemize}[nosep]
+  \item les algorithmes à \textbf{priorités statiques} (par tâche) : \textbf{RM} (\emph{Rate Monotonic}, la priorité
+        est d'autant plus haute que la période est courte) et \textbf{DM} (\emph{Deadline Monotonic}, d'autant plus
+        haute que l'échéance relative est courte) ;
+  \item les algorithmes à \textbf{priorités dynamiques} (par job) : \textbf{EDF} (\emph{Earliest Deadline First},
+        l'échéance absolue la plus proche) et \textbf{LST} (\emph{Least Slack Time}, aussi appelé LLF, \emph{Least
+        Laxity First} : la laxité la plus faible).
+\end{itemize}
+
+\subsection{Rate Monotonic (RM)\enspace\Vu}
+
+\begin{rappel}{§3.4.1 et §3.5.1}
+RM est optimal parmi les algorithmes à priorités fixes pour des tâches périodiques, synchrones ($\Phi_i=0$),
+indépendantes et à échéance sur requête. Le test de Liu et Layland est \emph{suffisant} : si
+$U\leq \Urm(n)=n\,(2^{1/n}-1)$, l'ensemble est ordonnançable. $\Urm(2)=0{,}828$, $\Urm(3)=0{,}780$,
+$\Urm(4)=0{,}757$, $\Urm(\infty)=\ln 2\approx0{,}693$. Pour des tâches \emph{simplement périodiques} (chaque
+période divise les plus grandes), la borne devient 1.
+\end{rappel}
+
+\begin{exemple}{RM avec $U$ au-dessus de la borne (exercice du cours)}
+Soit $\tau_1(4,1)$, $\tau_2(5,2)$, $\tau_3(20,5)$. On a $U=0{,}25+0{,}4+0{,}25=0{,}9>\Urm(3)=0{,}780$ :
+le test de Liu et Layland ne conclut pas. On trace le chronogramme sur l'hyperpériode $H=20$
+(\cref{fig:rm-ex1}). Toutes les échéances sont respectées : $\tau_3$ termine à $t=15$, avant son échéance 20.
+\end{exemple}
+
+\begin{figure}[h]
+\centering
+\input{chronos/ch7-rm-ex1}
+\caption{RM pour $\tau_1(4,1)$, $\tau_2(5,2)$, $\tau_3(20,5)$ : ordonnançable bien que $U=0{,}9>\Urm(3)$.
+Le test de Liu et Layland est suffisant, pas nécessaire.}
+\label{fig:rm-ex1}
+\end{figure}
+
+\subsection{Deadline Monotonic (DM)\enspace\Appro}
+
+Ingo mentionne DM en une phrase \ingo{§3.5.1} ; le cours en fait un algorithme à part entière.
+
+\begin{encadre}{Deadline Monotonic (Leung et Whitehead, 1982 ; Liu, théorème 6.4)}
+La priorité d'une tâche est d'autant plus haute que son \textbf{échéance relative} $D_i$ est courte. DM est
+\textbf{optimal parmi les algorithmes à priorités fixes} pour des tâches périodiques, synchrones, indépendantes,
+avec $D_i\leq T_i$ : si un ordonnancement à priorités fixes existe, DM le trouve. Quand $D_i=T_i$ pour toutes les
+tâches, DM et RM coïncident. Donc si DM échoue, RM échoue ; l'inverse est faux.
+\end{encadre}
+
+\begin{exemple}{RM échoue, DM réussit (exercice du cours)}
+Trois tâches notées $(\Phi_i;T_i;C_i;D_i)$ : $\tau_1=(50;50;25;100)$, $\tau_2=(0;62{,}5;10;20)$,
+$\tau_3=(0;125;25;50)$. L'utilisation vaut $U=0{,}5+0{,}16+0{,}2=0{,}86$.
+\begin{itemize}[nosep]
+  \item RM ordonne par période : $\tau_1$ (50) $>$ $\tau_2$ (62,5) $>$ $\tau_3$ (125). À $t=62{,}5$, $\tau_2$ est
+        activée mais $\tau_1$ s'exécute de 50 à 75 : $\tau_2$ ne démarre qu'à 75 et ne peut finir avant son échéance
+        $82{,}5$. Échec (\cref{fig:dm}, en haut).
+  \item DM ordonne par échéance : $\tau_2$ (20) $>$ $\tau_3$ (50) $>$ $\tau_1$ (100). Toutes les échéances sont
+        respectées sur $[0,250]$ (\cref{fig:dm}, en bas).
+\end{itemize}
+La densité vaut $\Delta=\sum C_i/\min(D_i,T_i)=0{,}5+0{,}5+0{,}5=1{,}5>1$ : le test de densité (suffisant) ne
+conclut pas non plus, alors que le système est ordonnançable.
+\end{exemple}
+
+\begin{figure}[h]
+\centering
+\textbf{RM}\par\smallskip
+\input{chronos/ch7-dm-rm}\par\bigskip
+\textbf{DM}\par\smallskip
+\input{chronos/ch7-dm-dm}
+\caption{Même système sous RM (en haut) et DM (en bas). Les flèches rouges vers le bas marquent les échéances
+$D_i\neq T_i$ ; une croix marque une échéance manquée.}
+\label{fig:dm}
+\end{figure}
+
+\subsection{Earliest Deadline First (EDF)\enspace\Vu}
+
+\begin{rappel}{§3.4.2 et §3.5.1}
+À chaque instant, la tâche prête de plus haute priorité est celle dont l'\textbf{échéance absolue} est la plus
+proche. EDF est optimal parmi tous les algorithmes (préemptifs, monoprocesseur, tâches indépendantes) : pour
+$D_i=T_i$, l'ensemble est ordonnançable \emph{si et seulement si} $U\leq1$. Pour $D_i<T_i$, le test de densité
+$\sum C_i/\min(D_i,T_i)\leq1$ est suffisant.
+\end{rappel}
+
+\begin{exemple}{RM et EDF au-delà de la borne (exercices du cours)}
+Pour $\tau_1(2;0{,}9)$, $\tau_2(5;2{,}3)$ : $U=0{,}45+0{,}46=0{,}91>\Urm(2)=0{,}828$. EDF ordonnance forcément
+($U\leq1$). RM aussi, de justesse : le premier job de $\tau_2$ termine exactement à $t=5$, son échéance
+(\cref{fig:ex2}). Remarquez qu'à $t=4$, sous EDF, le nouveau job de $\tau_1$ (échéance 6) ne préempte pas
+$\tau_2$, dont l'échéance (5) est plus proche ; sous RM, il l'aurait préemptée. Avec EDF, une tâche de courte
+période n'est pas toujours prioritaire.
+\end{exemple}
+
+\begin{figure}[h]
+\centering
+\textbf{RM}\par\smallskip
+\input{chronos/ch7-rm-ex2}\par\bigskip
+\textbf{EDF}\par\smallskip
+\input{chronos/ch7-edf-ex2}
+\caption{$\tau_1(2;0{,}9)$, $\tau_2(5;2{,}3)$ sous RM (en haut) et EDF (en bas).}
+\label{fig:ex2}
+\end{figure}
+
+\subsection{Least Slack Time / Least Laxity First (LST)\enspace\Nouv}
+
+\begin{encadre}{Laxité et algorithme LST}
+La \textbf{laxité} (\emph{slack}, \emph{laxity}) d'un job à l'instant $t$ est la marge dont il dispose :
+\[ L(t) = d - t - C_{\mathrm{rest}}(t), \]
+où $d$ est son échéance absolue et $C_{\mathrm{rest}}(t)$ son temps d'exécution restant. Un job de laxité nulle
+doit s'exécuter immédiatement et sans interruption ; un job de laxité négative manquera son échéance.
+\textbf{LST} donne le processeur au job prêt de plus petite laxité. Comme EDF, LST est optimal sur
+monoprocesseur pour des tâches préemptibles et indépendantes ($U\leq 1$ suffit si $D_i=T_i$).
+\end{encadre}
+
+Deux propriétés distinguent LST d'EDF :
+\begin{itemize}
+  \item la laxité du job \emph{en cours} reste constante, tandis que celle des jobs \emph{en attente} diminue
+        d'une unité par unité de temps. Les priorités changent donc \emph{pendant} l'exécution, et non seulement
+        aux activations : il faut recalculer les laxités à chaque tick d'horloge ;
+  \item quand deux jobs ont des laxités voisines, ils se préemptent mutuellement à chaque tick (phénomène
+        de \emph{thrashing}) : beaucoup plus de changements de contexte qu'EDF. LST est donc rarement implanté tel
+        quel ; il est utile en théorie et dans les systèmes multiprocesseurs.
+\end{itemize}
+Au DS, on recalcule les laxités à chaque tick entier, et l'on garde la tâche en cours en cas d'égalité, sauf
+indication contraire de l'énoncé.
+
+\begin{exemple}{RM, EDF et LST sur le même système}
+$\tau_1(4,1)$, $\tau_2(6,2)$, $\tau_3(8,3)$ : $U=0{,}25+0{,}333+0{,}375=0{,}958$. On a $U>\Urm(3)$, mais $U\leq1$
+donc EDF et LST conviennent. Sous RM (\cref{fig:trio}, en haut), $\tau_3$ n'a reçu que 2 unités sur 3 à $t=8$ :
+échéance manquée. Sous EDF et LST, toutes les échéances sont tenues sur l'hyperpériode $H=24$. Sur le
+chronogramme LST, les nombres bleus donnent la laxité de chaque job prêt au début de chaque unité de temps :
+par exemple à $t=0$, $L_1=4-0-1=3$, $L_2=6-0-2=4$, $L_3=8-0-3=5$, donc $\tau_1$ s'exécute.
+\end{exemple}
+
+\begin{figure}[p]
+\centering
+\textbf{RM} : $\tau_3$ manque son échéance à $t=8$\par\smallskip
+\input{chronos/ch7-trio-rm}\par\bigskip
+\textbf{EDF}\par\smallskip
+\input{chronos/ch7-trio-edf}\par\bigskip
+\textbf{LST} (laxités en bleu, recalculées à chaque tick)\par\smallskip
+\input{chronos/ch7-trio-llf}
+\caption{$\tau_1(4,1)$, $\tau_2(6,2)$, $\tau_3(8,3)$, $U=0{,}958$, sous RM, EDF et LST. Les flèches vers le haut
+sont les activations (qui sont aussi les échéances du job précédent, puisque $D_i=T_i$).}
+\label{fig:trio}
+\end{figure}
+
+\subsection{Priorités fixes ou dynamiques ?\enspace\Vu}
+
+\begin{rappel}{§3.4.3}
+EDF ordonnance davantage de systèmes que RM (borne 1 au lieu de $\ln 2$ dans le pire cas), mais son
+comportement en surcharge est moins prévisible (effet domino : une tâche en retard en fait rater d'autres), et
+son implantation est plus coûteuse. Avec des priorités fixes, la tâche la plus prioritaire est toujours servie,
+ce qui explique que RM/DM soient le choix naturel des RTOS.
+\end{rappel}
+
+\begin{table}[h]
+\centering
+\caption{Comparaison des quatre algorithmes (monoprocesseur, tâches préemptibles et indépendantes).}
+\label{tab:algos}
+\small
+\begin{tabularx}{\linewidth}{@{}lXXXX@{}}
+\toprule
+ & RM & DM & EDF & LST \\
+\midrule
+Priorité & fixe, $\propto 1/T_i$ & fixe, $\propto 1/D_i$ & dynamique (job), $d$ la plus proche & dynamique (instant), laxité la plus faible \\
+Optimalité & priorités fixes, $D=T$ & priorités fixes, $D\leq T$ & globale & globale \\
+Test suffisant & $U\leq n(2^{1/n}-1)$ & RTA & $\sum C_i/\min(D_i,T_i)\leq1$ & idem EDF \\
+Test exact & RTA & RTA & $U\leq1$ si $D=T$ & $U\leq1$ si $D=T$ \\
+Mise en œuvre & triviale (RTOS) & triviale & tri des échéances & calcul à chaque tick \\
+Préemptions & peu & peu & peu & nombreuses \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Tests d'ordonnançabilité\enspace\Vu}
+
+Simuler une hyperpériode est sûr mais vite impraticable (l'hyperpériode de périodes 7, 9, 11, 13 vaut 9009).
+Une validation formelle est plus rapide et plus sûre qu'une simulation de toutes les configurations possibles.
+
+\begin{rappel}{§3.5.2 et §3.5.3 : analyse de la demande et des temps de réponse}
+\textbf{Instant critique} : pour des priorités fixes, le pire temps de réponse d'une tâche est atteint quand elle
+est activée en même temps que toutes les tâches plus prioritaires (Liu, théorème 6.5). On calcule alors, les tâches
+étant numérotées par priorité décroissante,
+\begin{equation}
+R_i = C_i + B_i + \sum_{j=1}^{i-1}\ceil{\frac{R_i}{T_j}}C_j ,
+\label{eq:rta}
+\end{equation}
+par itération $R_i^{(0)}=C_i$ (ou $\sum_{j\leq i}C_j$), $R_i^{(l+1)}=C_i+B_i+\sum_j\ceil{R_i^{(l)}/T_j}C_j$, jusqu'à
+stabilisation ($R_i^{(l+1)}=R_i^{(l)}$ : $R_i$ est le pire temps de réponse) ou dépassement de $D_i$ (échec). Le
+système est ordonnançable si $R_i\leq D_i$ pour tout $i$. C'est un test \emph{exact} pour des tâches synchrones.
+\end{rappel}
+
+Le cours de Mancini présente la même analyse sous la forme de la \emph{demande} $w_i(t)=C_i+B_i+\sum_{j<i}\ceil{t/T_j}C_j$ :
+la tâche est ordonnançable s'il existe $t\leq D_i$ tel que $w_i(t)\leq t$ \ingo{équation 3.1}. Il en donne aussi une
+version avec des phases quelconques ; mais si les phases peuvent varier (gigue, démarrage décalé), le pire cas reste
+l'instant critique à phases nulles, et c'est lui que l'on analyse en pratique. L'analyse synchrone est alors
+\emph{pessimiste} pour un système dont les phases sont fixes et ne réalisent jamais l'instant critique.
+
+\begin{exemple}{analyse des temps de réponse (exercice du cours)}
+Système sous RM : $\tau_1(3;1)$, $\tau_2(5;1{,}5)$, $\tau_3(7;1{,}25)$, $\tau_4(9;0{,}5)$.
+\begin{enumerate}
+  \item Utilisation : $U=0{,}333+0{,}3+0{,}179+0{,}056=0{,}867>\Urm(4)=0{,}757$ : il faut une analyse plus fine.
+  \item Temps de réponse, itérations à partir de $R_i^{(0)}=C_i$ :
+  \begin{itemize}[nosep]
+    \item $R_1=1$ ;
+    \item $R_2$ : $1{,}5\to 1{,}5+\ceil{1{,}5/3}\cdot1=2{,}5\to 1{,}5+\ceil{2{,}5/3}\cdot1=2{,}5$. $R_2=2{,}5\leq5$ ;
+    \item $R_3$ : $1{,}25\to 1{,}25+1+1{,}5=3{,}75\to 1{,}25+2\cdot1+1\cdot1{,}5=4{,}75\to 4{,}75$. $R_3=4{,}75\leq7$ ;
+    \item $R_4$ : $0{,}5\to4{,}25\to5{,}25\to6{,}75\to7{,}75\to9\to9$.
+          Par exemple $0{,}5+\ceil{7{,}75/3}\cdot1+\ceil{7{,}75/5}\cdot1{,}5+\ceil{7{,}75/7}\cdot1{,}25=0{,}5+3+3+2{,}5=9$.
+          $R_4=9\leq9$ : ordonnançable, sans aucune marge.
+  \end{itemize}
+  \item Ajoutons $\tau_5(10;1)$ : $U=0{,}967$. Les $R_1$ à $R_4$ ne changent pas ($\tau_5$ est la moins prioritaire).
+        Pour $\tau_5$ : $1\to5{,}25\to7{,}75\to10\to11{,}5>10$ : l'échéance est dépassée, le système n'est plus
+        ordonnançable (la simulation de la \cref{fig:rta5} le confirme : $\tau_5$ n'a reçu aucun temps processeur à
+        $t=10$).
+\end{enumerate}
+\end{exemple}
+
+\begin{figure}[h]
+\centering
+\input{chronos/ch7-rta5}
+\caption{RM pour les cinq tâches de l'exemple. $\tau_4$ termine exactement à son échéance $t=9$ ; $\tau_5$ manque la
+sienne à $t=10$.}
+\label{fig:rta5}
+\end{figure}
+
+\section{Tâches apériodiques et sporadiques\enspace\Appro}
+
+\begin{encadre}{Définitions}
+\begin{description}[nosep,leftmargin=0pt]
+  \item[Tâche apériodique] arrivée aléatoire, échéance souple ou absente. Objectif : \emph{minimiser son temps de
+        réponse} sans perturber les tâches périodiques.
+  \item[Tâche sporadique] arrivée aléatoire mais avec un intervalle minimal entre deux arrivées (Ingo) ;
+        échéance stricte. Objectif : \emph{garantir son échéance}, ou la refuser par un test d'acceptation.
+\end{description}
+\end{encadre}
+
+L'ordonnanceur reçoit donc trois flux (\cref{fig:archi-ordo}) : les tâches périodiques, analysées hors ligne ; les
+tâches sporadiques, qui passent un \emph{test d'acceptation} en ligne ; les tâches apériodiques, servies au mieux.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize,node distance=6mm]
+\node[blk,fill=tA!40,minimum width=30mm] (p) {tâches périodiques};
+\node[blk,fill=tB!40,minimum width=30mm,above=of p] (s) {tâches sporadiques};
+\node[blk,fill=tC!40,minimum width=30mm,below=of p] (a) {tâches apériodiques};
+\node[blk,fill=hw,right=12mm of s] (t) {test\\d'acceptation};
+\node[blk,fill=kern,minimum height=36mm,right=34mm of p] (q) {file des\\tâches prêtes\\(priorités)};
+\node[blk,fill=tE!40,right=8mm of q] (cpu) {CPU};
+\draw[arr] (s) -- (t); \draw[arr] (t.east) -- node[above] {acceptée} (q.west|-t.east);
+\draw[arr,bad] (t.north) -- ++(0,0.4) node[above,text=bad] {refusée};
+\draw[arr] (p) -- (q.west|-p.east);
+\draw[arr] (a.east) -- node[above,font=\scriptsize] {serveur / tâche de fond} (q.west|-a.east);
+\draw[arr] (q) -- (cpu);
+\end{tikzpicture}
+\caption{Architecture de l'ordonnanceur en présence de tâches apériodiques et sporadiques.}
+\label{fig:archi-ordo}
+\end{figure}
+
+\subsection{Stratégies pour les tâches apériodiques}
+
+\begin{table}[h]
+\centering
+\caption{Trois façons simples de traiter une tâche apériodique.}
+\small
+\begin{tabularx}{\linewidth}{@{}p{3.4cm}XX@{}}
+\toprule
+Stratégie & Avantage & Inconvénient \\
+\midrule
+Exécution sur interruption (priorité maximale) & temps de réponse minimal & peut faire échouer les tâches
+périodiques \\
+Exécution en tâche de fond (priorité minimale) & ne perturbe pas les tâches périodiques & temps de réponse
+maximal, non borné si la charge périodique est forte \\
+Ajournement des tâches périodiques selon leur laxité (\emph{slack stealing}) & temps de réponse minimal sans
+perturber les périodiques & coûteux : calcul en ligne des laxités \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Les serveurs de tâches apériodiques}
+
+Un \textbf{serveur} est une tâche périodique de période $T_S$ et de budget (capacité) $C_S$, ordonnancée comme les
+autres (par RM, EDF…), qui exécute les tâches apériodiques en attente dans la limite de son budget.
+
+\paragraph{Serveur par scrutation (\emph{polling server}).} À chaque période, le serveur regarde la file des
+apériodiques. Si elle est vide, il perd son budget jusqu'à la période suivante ; sinon, il les exécute pendant au
+plus $C_S$. Son analyse est triviale (c'est une tâche périodique $(T_S,C_S)$), mais une tâche arrivée juste après le
+réveil du serveur attend une période entière.
+
+\paragraph{Serveur ajournable (\emph{deferrable server}).} Il \emph{conserve} son budget pendant toute sa période
+(sans le cumuler d'une période à l'autre) : l'arrivée d'une tâche apériodique le rend actif immédiatement, et le
+budget est consommé d'une unité par unité de temps d'exécution. Le temps de réponse des apériodiques s'améliore,
+mais le serveur ne se comporte plus comme une tâche périodique : il peut s'exécuter en fin de période puis
+immédiatement en début de la suivante (« double impact »). L'analyse d'une tâche $\tau_i$ de priorité inférieure à
+celle du serveur devient :
+\begin{equation}
+w_i(t) = C_i + B_i + C_S + \ceil{\frac{t-C_S}{T_S}}C_S + \sum_{k=1}^{i-1}\ceil{\frac{t}{T_k}}C_k .
+\end{equation}
+Le terme $C_S$ supplémentaire traduit le double impact. Il n'existe pas de borne d'utilisation simple pour un
+serveur de priorité quelconque ; des critères existent lorsque le serveur a la plus petite période (priorité
+maximale sous RM).
+
+\begin{exemple}{serveur par scrutation et serveur ajournable (exercice du cours)}
+Système sous RM : $\tau_1=(\Phi_1=2;T_1=3{,}5;C_1=1{,}5)$, $\tau_2(6{,}5;0{,}5)$ et un serveur $(T_S=3;C_S=1)$, le plus
+prioritaire (plus petite période). Une tâche apériodique $A_1$ arrive à $t=2{,}8$ avec un temps de traitement 1,7
+(\cref{fig:serveurs}).
+\begin{itemize}
+  \item \textbf{Scrutation} : à $t=0$ la file est vide, le budget est perdu. À $t=3$, le serveur trouve $A_1$ et
+        l'exécute de 3 à 4 ; il reste 0,7, servi à la période suivante, de 6 à 6,7. $A_1$ termine à $t=6{,}7$.
+  \item \textbf{Ajournable} : le budget de la période $[0,3[$ est intact quand $A_1$ arrive : le serveur s'exécute
+        de 2,8 à 3 (0,2), récupère un budget plein à $t=3$ et continue jusqu'à 4. Il reste 0,5, servi de 6 à 6,5.
+        $A_1$ termine à $t=6{,}5$. On voit le double impact : le serveur occupe le processeur 1,2 unité d'affilée,
+        plus que son budget.
+\end{itemize}
+Dans les deux cas, $\tau_1$ et $\tau_2$ respectent leurs échéances.
+\end{exemple}
+
+\begin{figure}[h]
+\centering
+\textbf{Serveur par scrutation}\par\smallskip
+\input{chronos/ch7-srv-polling}\par\bigskip
+\textbf{Serveur ajournable}\par\smallskip
+\input{chronos/ch7-srv-deferrable}
+\caption{Service d'une tâche apériodique arrivant à $t=2{,}8$ (flèche bleue) par un serveur $(3;1)$. Les flèches
+noires de la ligne $\tau_S$ sont les réveils (et recharges) du serveur.}
+\label{fig:serveurs}
+\end{figure}
+
+\paragraph{Serveur sporadique.} Il permet de servir des tâches à arrivée aléatoire qui ont une échéance stricte,
+\emph{sans altérer l'ordonnancement des tâches périodiques}. Il est défini par un budget $C_S$ et une période de
+réapprovisionnement (\emph{abondement}) $T_S$. Le principe de ses règles (Sprunt, Sha et Lehoczky ; les règles
+complètes du « serveur sporadique simple » sont dans les transparents) :
+\begin{itemize}[nosep]
+  \item le budget n'est consommé que lorsque le serveur s'exécute ;
+  \item le budget consommé à partir de l'instant $t_e$ où le serveur est devenu actif (début d'une séquence d'exécution
+        de tâches de priorité supérieure ou égale à la sienne) n'est restitué qu'à l'instant $t_e+T_S$.
+\end{itemize}
+Conséquence fondamentale : sur toute fenêtre de longueur $T_S$, le serveur ne consomme jamais plus de $C_S$. On peut
+donc \textbf{analyser le système en remplaçant le serveur par une tâche périodique $(T_S,C_S)$}, sans terme de double
+impact. On peut augmenter sa période (pour laisser passer des tâches moins prioritaires) ou diminuer son budget.
+
+\subsection{Test d'acceptation des tâches sporadiques sous EDF\enspace\Nouv}
+
+Une tâche sporadique arrivant à l'instant $t$, d'échéance absolue $d$ et de durée $C$ est acceptée si
+\begin{equation}
+\frac{C}{d-t} + \Delta_s \leq 1 - \Delta ,
+\end{equation}
+où $\Delta$ est la densité des tâches périodiques et $\Delta_s$ celle des tâches sporadiques déjà acceptées et encore
+actives. Une tâche acceptée est ensuite ordonnancée normalement par EDF.
+
+\begin{exemple}{test d'acceptation}
+Les tâches périodiques ont une densité $\Delta=0{,}6$. Une tâche sporadique $S_1$ arrive à $t=2$ avec $C=2$ et
+$d=12$ : $2/10=0{,}2\leq0{,}4$, acceptée ($\Delta_s=0{,}2$). Une tâche $S_2$ arrive à $t=4$ avec $C=1{,}5$ et $d=9$ :
+$1{,}5/5+0{,}2=0{,}5>0{,}4$, refusée. Si $S_2$ avait eu $d=14$ : $0{,}15+0{,}2=0{,}35\leq0{,}4$, acceptée.
+\end{exemple}

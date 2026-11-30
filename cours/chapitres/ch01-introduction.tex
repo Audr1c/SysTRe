@@ -1,0 +1,216 @@
+\chapter{Introduction aux systèmes temps réel}
+\label{ch:intro}
+
+\section{Qu'est-ce qu'un système temps réel ?\enspace\Vu}
+
+Un système temps réel \emph{interagit} avec un environnement physique, le \emph{procédé}, qu'il observe par des
+mesures et des événements (capteurs) et sur lequel il agit par des commandes (actionneurs). C'est donc un
+\emph{système réactif}. La définition proposée par le CNRS insiste sur ce couplage :
+
+\begin{encadre}{Système informatique temps réel (définition CNRS)}
+« Est qualifié de temps réel le comportement d'un système informatique lorsqu'il est assujetti à l'évolution
+dynamique d'un procédé qui lui est connecté, et qu'il doit piloter ou suivre en \emph{réagissant} à tous ses
+changements d'état. »
+\end{encadre}
+
+La conséquence est qu'un résultat n'est correct que s'il est à la fois \textbf{juste} (exactitude logique)
+et \textbf{obtenu à temps} (exactitude temporelle). Une commande de freinage parfaitement calculée mais
+délivrée 200~ms trop tard est une commande fausse.
+
+\begin{rappel}{§3.1, figures 3.1 et 3.2}
+Ingo introduit le temps réel par la boucle de régulation capteur → contrôleur → actionneur et modélise le
+contrôleur par une tâche périodique $\tau_i$ de phase $\Phi_i$, de période $T_i$ et d'échéance relative $D_i$.
+Il donne les trois classes de Buttazzo : \emph{hard}, \emph{firm}, \emph{soft}. Ce vocabulaire est repris
+tel quel ici.
+\end{rappel}
+
+\subsection{Classification par les conséquences d'un retard}
+
+Le cours de SysTRe distingue deux classes ; Ingo en ajoute une troisième, utile pour raisonner :
+\begin{itemize}
+  \item \textbf{Temps réel strict} (\emph{hard real-time}) : dépasser une échéance met le système en danger
+        (vies humaines, matériel, capitaux). Les contraintes doivent être \emph{garanties}, ce qui exige
+        une preuve (test d'ordonnançabilité) et non une simple campagne de tests.
+  \item \textbf{Temps réel ferme} (\emph{firm}) : un résultat en retard est inutile mais sans danger
+        (une trame vidéo arrivée trop tard est jetée).
+  \item \textbf{Temps réel souple} (\emph{soft}) : un résultat en retard garde une utilité dégradée. Les
+        contraintes doivent être respectées « au mieux », et l'on raisonne en qualité de service
+        (taux de dépassement, retard moyen) ; on parle de \emph{test d'acceptabilité}.
+\end{itemize}
+
+La \cref{fig:utilite} résume ces trois classes par la \emph{fonction d'utilité} du résultat en fonction de
+sa date d'obtention.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.5cm,y=1.1cm,font=\footnotesize]
+\foreach \X/\titre in {0/{Strict (\emph{hard})},9/{Ferme (\emph{firm})},18/{Souple (\emph{soft})}}{
+  \begin{scope}[xshift=\X cm*0.5]
+  \draw[->,axis] (0,0) -- (7.4,0) node[right] {$t$};
+  \draw[->,axis] (0,-1.2) -- (0,1.5) node[above] {utilité};
+  \draw[dashed,bad] (4,-1.2) -- (4,1.4) node[above,text=bad] {$d$};
+  \node[below] at (0.5,0) {$r$};
+  \node[font=\small\bfseries] at (3.5,-1.7) {\titre};
+  \end{scope}}
+\draw[very thick,kth] (0,1) -- (4,1); \draw[very thick,bad] (4,-1) -- (7,-1);
+\node[bad,font=\scriptsize,align=center] at (5.6,-0.55) {dommage};
+\draw[very thick,kth] (9,1) -- (13,1); \draw[very thick,kth] (13,0) -- (16,0);
+\draw[very thick,kth] (18,1) -- (22,1) .. controls (23.5,1) and (24,0.2) .. (25,0.1);
+\end{tikzpicture}
+\caption{Utilité d'un résultat en fonction de sa date d'obtention ($r$ : activation, $d$ : échéance absolue).
+En temps réel strict, un résultat tardif a une utilité négative ; en ferme, nulle ; en souple, décroissante.}
+\label{fig:utilite}
+\end{figure}
+
+\begin{attention}[Temps réel $\neq$ rapide]
+Un système temps réel n'est pas un système « qui va vite » : c'est un système dont on peut \emph{prédire} le
+comportement temporel. Un processeur plus rapide ne rend pas un système temps réel si son pire cas reste
+inconnu (cache, pagination, interruptions non bornées). Inversement, un microcontrôleur à 16~MHz peut être
+parfaitement temps réel pour un procédé lent. C'est une question de cours récurrente.
+\end{attention}
+
+\section{Domaines d'application et exemple}
+
+Les systèmes temps réel sont présents dans le contrôle de procédés industriels (usines, centrales), l'avionique
+et le spatial (commandes de vol, satellites), l'automobile (contrôle moteur, freinage, conduite autonome), la
+finance (traitement de flux boursiers) et l'informatique « grand public » (streaming, visioconférence, pilotage
+à distance, réalité virtuelle), ces derniers relevant plutôt du temps réel souple.
+
+\begin{exemple}{contrôle d'un moteur à essence}
+Un calculateur moteur doit, à chaque tour de vilebrequin, calculer la quantité de carburant à injecter et
+l'avance à l'allumage à partir de la position angulaire, du débit d'air et de la température.
+À 6000~tr/min, un tour dure 10~ms : les tâches d'injection et d'allumage sont déclenchées par des
+\emph{événements angulaires} (interruptions du capteur de vilebrequin) dont la fréquence varie avec le régime,
+alors que la lecture des sondes est \emph{périodique} (par exemple toutes les 10~ms). Le même système mélange
+donc des tâches périodiques et des tâches \emph{sporadiques}, avec des échéances strictes : une étincelle
+déclenchée trop tard abîme le moteur. On retrouvera ces deux catégories de tâches au \cref{ch:ordo}.
+\end{exemple}
+
+\section{De l'événement à la réaction : où le temps se perd\enspace\Appro}
+\label{sec:chaine}
+
+Le comportement temporel d'un système dépend à la fois du \textbf{logiciel} (gestion des entrées/sorties,
+code applicatif, algorithme d'ordonnancement, système d'exploitation) et du \textbf{matériel}
+(interconnexions, hiérarchie mémoire, exécution des instructions). La \cref{fig:chaine} décompose le
+temps qui sépare un événement physique de la réaction de l'actionneur. Toute la suite du cours consiste à
+\emph{borner} chacun de ces termes.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\footnotesize,scale=0.95,transform shape]
+\def\h{0.55}
+\draw[fill=hw] (0,0) rectangle (1.3,\h) node[pos=.5] {matériel};
+\draw[fill=tE!70] (1.3,0) rectangle (3.3,\h) node[pos=.5,align=center] {IT masquées};
+\draw[fill=kern] (3.3,0) rectangle (4.5,\h) node[pos=.5] {ISR};
+\draw[fill=kern!60!tD] (4.5,0) rectangle (6.4,\h) node[pos=.5,align=center] {ordonnanceur\\[-2pt]+ contexte};
+\draw[fill=tB] (6.4,0) rectangle (9.2,\h) node[pos=.5,align=center] {tâches plus\\[-2pt]prioritaires};
+\draw[fill=tA] (9.2,0) rectangle (12.2,\h) node[pos=.5] {calcul ($C_i$)};
+\draw[fill=hw] (12.2,0) rectangle (13.2,\h) node[pos=.5] {E/S};
+\draw[rel] (0,-0.1) -- (0,1.3) node[above,align=center] {événement\\(front capteur)};
+\draw[dl] (13.2,1.3) node[above,align=center,text=black] {commande\\actionneur} -- (13.2,-0.1);
+\draw[decorate,decoration={brace,mirror,amplitude=5pt}] (1.3,-0.15) -- (3.3,-0.15) node[midway,below=5pt,align=center] {latence\\d'interruption\\(ch.~\ref{ch:noyau})};
+\draw[decorate,decoration={brace,mirror,amplitude=5pt}] (4.5,-0.15) -- (6.4,-0.15) node[midway,below=5pt,align=center] {surcoût\\du noyau\\(ch.~\ref{ch:noyau})};
+\draw[decorate,decoration={brace,mirror,amplitude=5pt}] (6.4,-0.15) -- (9.2,-0.15) node[midway,below=5pt,align=center] {interférence $I_i$,\\blocage $B_i$\\(ch.~\ref{ch:ordo}, \ref{ch:ressources})};
+\draw[decorate,decoration={brace,mirror,amplitude=5pt}] (9.2,-0.15) -- (12.2,-0.15) node[midway,below=5pt,align=center] {WCET\\{[Ingo §4.5.3]}};
+\draw[decorate,decoration={brace,amplitude=5pt}] (0,1.95) -- (13.2,1.95) node[midway,above=5pt] {temps de réponse de bout en bout, à comparer à l'échéance $D_i$};
+\end{tikzpicture}
+\caption{Décomposition du temps de réaction d'un système temps réel. La théorie d'IL2212 calcule surtout
+l'interférence et le blocage ; SysTRe s'intéresse aussi aux termes « système » (masquage des interruptions,
+surcoût du noyau) que la théorie suppose nuls.}
+\label{fig:chaine}
+\end{figure}
+
+\begin{rappel}{§3.5.4 « Practical Factors »}
+Ingo liste les idéalisations du modèle de Liu et Layland : tâches toujours préemptibles, surcoût
+d'ordonnancement et de changement de contexte nul, ordonnanceur qui réagit instantanément, etc. Les
+chapitres~\ref{ch:noyau} à~\ref{ch:linux} de ces notes expliquent d'où viennent ces écarts dans un vrai noyau
+et comment les mesurer.
+\end{rappel}
+
+\section{Contraintes de conception\enspace\Nouv}
+
+Au-delà des échéances, un système temps réel est conçu sous plusieurs contraintes simultanées.
+
+\paragraph{Embarqué.} « Un système embarqué est un dispositif électronique ou informatique autonome spécialisé
+dans une tâche particulière. Sa conception se fait généralement sous contraintes d'encombrement, de
+consommation et de coût. » Ces contraintes limitent la mémoire et la puissance de calcul disponibles, donc la
+richesse de l'OS que l'on peut embarquer.
+
+\paragraph{Réparti.} « Un système réparti est un ensemble de machines autonomes connectées par un réseau et
+équipées d'un logiciel dédié à la coordination des activités du système ainsi qu'au partage de ses
+ressources. » Une voiture moderne compte plusieurs dizaines de calculateurs reliés par des bus (CAN, Ethernet
+automobile) : le temps de réponse de bout en bout inclut alors les communications.
+
+\paragraph{Sûreté de fonctionnement.} C'est la propriété qui permet de placer une confiance justifiée dans le
+service délivré. Elle regroupe plusieurs attributs : \emph{disponibilité} (prêt à l'emploi), \emph{fiabilité}
+(continuité du service), \emph{sécurité-innocuité} (absence de conséquences catastrophiques),
+\emph{confidentialité}, \emph{intégrité} et \emph{maintenabilité}. Pour atteindre ces objectifs malgré les
+défaillances, on introduit de la \textbf{tolérance aux fautes} par redondance (\cref{fig:tmr}) :
+\begin{itemize}
+  \item \textbf{fautes matérielles} : la \emph{Triple Modular Redundancy} (TMR) exécute le même calcul sur trois
+        unités identiques et vote à la majorité ; une unité défaillante est masquée ;
+  \item \textbf{fautes logicielles} : trois copies du même programme auraient le même bogue. La
+        \emph{N-version programming} (NVP) fait développer $N$ versions \emph{indépendantes} (équipes, langages,
+        algorithmes différents) à partir de la même spécification, puis vote sur leurs sorties.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize,node distance=3mm,scale=0.9,transform shape]
+\foreach \X/\titre/\ca/\cb/\cc/\la/\lb/\lc/\entree in {0/{TMR : copies identiques}/tA/tA/tA/{unité A}/{unité A}/{unité A}/{entrée},
+                                    8.3/{NVP : versions diversifiées}/tB/tC/tD/{version 1 (C)}/{version 2 (Ada)}/{version 3 (autre algo.)}/{spécif.}}{
+\begin{scope}[xshift=\X cm]
+\node[blk,fill=\ca!50,minimum width=29mm] (a) at (2.0,1.1) {\la};
+\node[blk,fill=\cb!50,minimum width=29mm] (b) at (2.0,0) {\lb};
+\node[blk,fill=\cc!50,minimum width=29mm] (c) at (2.0,-1.1) {\lc};
+\node[blk,fill=hw,minimum height=26mm,minimum width=12mm] (v) at (4.8,0) {voteur\\2/3};
+\node[anchor=east] (in) at (0,0) {\entree};
+\foreach \u in {a,b,c}{\draw[arr] (in.east) -- (\u.west); \draw[arr] (\u.east) -- (v.west|-\u.east);}
+\draw[arr] (v.east) -- ++(5mm,0) node[right] {sortie};
+\node[font=\small\bfseries] at (2.6,-2.05) {\titre};
+\end{scope}}
+\end{tikzpicture}
+\caption{Redondance matérielle (TMR) et logicielle (NVP). La diversité des versions est indispensable contre
+les fautes de conception : la TMR ne protège que des pannes aléatoires du matériel.}
+\label{fig:tmr}
+\end{figure}
+
+\paragraph{Certification.} Les domaines critiques imposent des normes de développement : DO-178C (logiciel
+avionique), ISO~26262 (automobile, avec les niveaux ASIL~A à~D), IEC~61508 (industrie), EN~50128 (ferroviaire).
+Elles exigent notamment de pouvoir \emph{démontrer} le respect des contraintes temporelles, ce qui pousse vers
+des systèmes statiques et analysables (pas de création dynamique de tâches, pas d'allocation dynamique).
+
+\paragraph{Coût et délai de mise sur le marché.} Ils poussent dans l'autre sens : réutiliser un OS riche
+(Linux), des pilotes existants, du matériel grand public. Tout le compromis du \cref{ch:archi} est là.
+
+\section{Méthodes, outils et supports d'exécution\enspace\Nouv}
+
+La conception d'un système temps réel s'appuie sur trois familles d'outils (\cref{tab:outils}).
+
+\begin{table}[h]
+\centering
+\caption{Panorama des outils et supports d'exécution cités dans le cours.}
+\label{tab:outils}
+\small
+\begin{tabularx}{\linewidth}{@{}p{3.3cm}X@{}}
+\toprule
+Rôle & Exemples \\
+\midrule
+Modélisation d'architecture & AADL (\emph{Architecture Analysis and Design Language}) et son outil OSATE :
+spécification, analyse, génération de code. \\
+Calcul du WCET & aiT (AbsInt) : analyse statique du binaire, modèle du pipeline et du cache
+\ingo{§4.5.3}. \\
+Analyse d'ordonnancement & Cheddar (Lab-STICC, Brest) : simulation et tests d'ordonnançabilité. \\
+RTOS commerciaux & VxWorks (Wind River), VRTX, ThreadX (devenu Azure RTOS chez Microsoft), QNX. \\
+RTOS libres & FreeRTOS, RTEMS, µC/OS (libéré en 2020), OSEK/VDX (norme automobile), eCos, POK (ARINC~653). \\
+Langages & C (le plus répandu, avec un RTOS) ; Ada (tâches, objets protégés et annexe temps réel dans
+le langage, typage fort) \ingo{App.~D}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+L'étude de marché EETimes/AspenCore 2019 fournie avec le cours donne un ordre de grandeur : 65~\% des projets
+embarqués interrogés utilisent un OS, un RTOS ou un ordonnanceur ; parmi eux, les plus cités sont Linux embarqué
+(21~\%), un OS « maison » (19~\%) et FreeRTOS (18~\%), VxWorks et µC/OS-II restant autour de 4--5~\%. Les 35~\%
+restants travaillent sans OS (\emph{bare-metal}), le plus souvent parce qu'il n'est « pas nécessaire ». Le choix
+entre ces familles est l'objet du chapitre suivant.

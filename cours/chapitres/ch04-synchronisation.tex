@@ -1,0 +1,343 @@
+\chapter{Synchronisation, communication et interblocage}
+\label{ch:synchro}
+
+\section{Sections critiques et ressources partagées\enspace\Vu}
+
+\begin{encadre}{Définitions}
+\begin{description}[nosep,leftmargin=0pt]
+  \item[Ressource] entité utilisée par une tâche pour progresser : périphérique, zone mémoire, élément de calcul.
+  \item[Ressource partagée] ressource utilisée par plusieurs tâches. Des accès concurrents peuvent corrompre les
+        données ; il faut garantir un \emph{accès exclusif}.
+  \item[Section critique] suite d'instructions qui accède à une ressource partagée et dont l'exécution ne doit
+        pas être entrelacée avec celle d'une autre section critique sur la même ressource.
+\end{description}
+\end{encadre}
+
+\begin{rappel}{§3.2 et figure 3.7}
+Ingo montre deux tâches qui écrivent chacune un message sur la même sortie et produisent
+« \texttt{Hello from TaHello from Task 1!sk 2} ». Il énonce les trois exigences du \emph{problème de la section
+critique} : exclusion mutuelle, absence d'interblocage, absence de famine.
+\end{rappel}
+
+Le problème ne se limite pas aux entrées/sorties. Une simple incrémentation \texttt{compteur++} se compile en
+trois instructions (lire, ajouter, écrire) : si une tâche est préemptée entre la lecture et l'écriture, et que
+l'autre tâche incrémente entre-temps, une incrémentation est perdue (\cref{fig:race}).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize,x=1cm,y=0.75cm,scale=0.9,transform shape]
+\node[anchor=east] at (-0.2,1.25) {tâche H (haute)};
+\node[anchor=east] at (-0.2,0.25) {tâche B (basse)};
+\draw[->,axis] (0,1) -- (12.5,1); \draw[->,axis] (0,0) -- (12.5,0);
+\draw[fill=tB] (0,0) rectangle (2.2,0.5) node[pos=.5,font=\scriptsize\ttfamily] {r0 ← cpt (=5)};
+\draw[fill=tA] (2.2,1) rectangle (7.6,1.5) node[pos=.5,font=\scriptsize\ttfamily] {r0 ← cpt (=5); r0++; cpt ← r0 (=6)};
+\draw[fill=tB] (7.6,0) rectangle (11.8,0.5) node[pos=.5,font=\scriptsize\ttfamily] {r0++; cpt ← r0 (=6)};
+\draw[rel] (2.2,0.5) -- (2.2,1.0);
+\node[bad,font=\scriptsize,anchor=east] at (12.4,1.85) {cpt = 6 au lieu de 7 : une incrémentation perdue};
+\end{tikzpicture}
+\caption{Accès concurrent non protégé (\emph{race condition}) : H préempte B au milieu de \texttt{cpt++}.
+Chaque tâche a son propre registre \texttt{r0} (sauvé avec son contexte), mais \texttt{cpt} est partagé.}
+\label{fig:race}
+\end{figure}
+
+\section{Trois façons d'obtenir l'exclusion mutuelle\enspace\Nouv}
+
+Sur un monoprocesseur, il suffit d'empêcher tout ce qui pourrait interrompre la section critique. Le cours
+compare trois méthodes par leur effet sur la réactivité du système (\cref{tab:exclusion}).
+
+\begin{table}[h]
+\centering
+\caption{Méthodes d'exclusion mutuelle sur monoprocesseur.}
+\label{tab:exclusion}
+\small
+\begin{tabularx}{\linewidth}{@{}p{3.1cm}XXp{2.4cm}@{}}
+\toprule
+Méthode & Effet & Impact temporel & Avec une ISR ? \\
+\midrule
+Masquer les interruptions (\texttt{intLock}, \texttt{taskENTER\_CRITICAL}) &
+plus d'interruption, donc plus de préemption & augmente la \emph{latence d'interruption} de tout le système ;
+réservé aux sections de quelques instructions & oui : seule méthode possible \\
+Verrouiller l'ordonnanceur (\texttt{taskLock}, \texttt{vTaskSuspendAll}) &
+les IT restent servies, mais aucun changement de tâche & toutes les tâches plus prioritaires sont retardées,
+même celles qui n'utilisent pas la ressource & non : l'ISR peut toujours accéder à la ressource \\
+Sémaphore / mutex (\texttt{semTake}/\texttt{semGive}) &
+seules les tâches qui veulent \emph{cette} ressource attendent & le plus fin ; coût d'un appel système ;
+risques d'inversion de priorité et d'interblocage (\cref{sec:deadlock}, \cref{ch:ressources}) & non : une ISR ne
+peut pas attendre \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\noindent La règle d'ingénierie : masquer les interruptions pour les sections très courtes partagées avec une
+ISR ; sémaphore pour tout le reste. Le verrouillage de l'ordonnanceur correspond au protocole NPP d'Ingo
+\ingo{§3.6.3} : simple, mais il bloque tout le monde.
+
+\section{Le sémaphore et ses trois usages\enspace\Appro}
+
+\begin{rappel}{§3.2.1--3.2.2, algorithmes 3.1 à 3.4}
+Un sémaphore $S$ est un compteur $S.V \geq 0$ et un ensemble de tâches en attente $S.L$, manipulés par deux
+opérations atomiques : \texttt{wait(S)} (P, \emph{Proberen}, « prendre ») et \texttt{signal(S)} (V,
+\emph{Verhogen}, « rendre »). Ingo distingue sémaphore binaire et général, \emph{faible} (réveil d'une tâche
+quelconque) et \emph{fort} (FIFO), et le mutex, qui ajoute la notion de \emph{propriétaire}. Dans un RTOS, la
+tâche réveillée est en général la plus prioritaire de la file (option \texttt{SEM\_Q\_PRIORITY} de VxWorks) ou la
+plus ancienne (\texttt{SEM\_Q\_FIFO}).
+\end{rappel}
+
+Ce qu'il faut savoir faire au DS, c'est \textbf{choisir la valeur initiale} du compteur en fonction de l'usage.
+Labrosse représente un sémaphore d'exclusion par une \emph{clé} et un sémaphore de synchronisation par un
+\emph{drapeau} (\cref{fig:sem-usages}).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize,
+  tk/.style={draw,thick,circle,minimum size=10mm,fill=#1},
+  sm/.style={draw,thick,minimum width=14mm,minimum height=8mm,fill=hw,align=center},
+  lb/.style={font=\scriptsize,fill=white,inner sep=1pt}]
+% (a) exclusion
+\begin{scope}
+\node[tk=tA] (t1) at (0,1.2) {T1}; \node[tk=tB] (t2) at (0,-1.2) {T2};
+\node[sm] (s) at (2.3,0) {clé\\$S=1$};
+\node[draw,thick,fill=tC!50,minimum width=14mm,minimum height=8mm] (r) at (4.5,0) {ressource};
+\draw[arr] (t1) -- node[lb,sloped] {take/give} (s); \draw[arr] (t2) -- node[lb,sloped] {take/give} (s);
+\draw[arr] (s) -- (r);
+\node[font=\small\bfseries,align=center] at (2.3,-2.4) {(a) exclusion mutuelle\\valeur initiale 1};
+\end{scope}
+% (b) synchro unilaterale
+\begin{scope}[xshift=6.4cm]
+\node[tk=tD] (i) at (0,0) {ISR};
+\node[sm] (s) at (2.1,0) {drapeau\\$S=0$};
+\node[tk=tA] (t) at (4.2,0) {T};
+\draw[arr] (i) -- node[lb,above=2pt] {give} (s); \draw[arr] (s) -- node[lb,above=2pt] {take} (t);
+\node[font=\small\bfseries,align=center] at (2.1,-2.4) {(b) synchronisation\\valeur initiale 0};
+\end{scope}
+% (c) rendez-vous
+\begin{scope}[xshift=12.2cm]
+\node[tk=tA] (a) at (0,1.2) {T1}; \node[tk=tB] (b) at (0,-1.2) {T2};
+\node[sm] (s1) at (2.2,0.55) {$S_1=0$}; \node[sm] (s2) at (2.2,-0.55) {$S_2=0$};
+\draw[arr] (a.east) to[out=0,in=90] node[lb,pos=0.4,above right] {give} (s1.north);
+\draw[arr] (s1.west) -- node[lb,pos=0.3,above] {} (b.north east);
+\draw[arr] (b.east) to[out=0,in=-90] node[lb,pos=0.4,below right] {give} (s2.south);
+\draw[arr] (s2.west) -- (a.south east);
+\node[lb,font=\scriptsize] at (0.75,0.05) {take};
+\node[font=\small\bfseries,align=center] at (1.1,-2.4) {(c) rendez-vous bilatéral\\deux sémaphores à 0};
+\end{scope}
+\end{tikzpicture}
+\caption{Les trois usages du sémaphore et leur valeur initiale (clé : exclusion ; drapeau : signalisation d'un
+événement).}
+\label{fig:sem-usages}
+\end{figure}
+
+\subsection{Exclusion mutuelle (valeur initiale 1)}
+
+La ressource est libre au départ : le premier \texttt{take} réussit et ramène le compteur à 0, les suivants
+bloquent. L'exemple du cours fait afficher à deux tâches VxWorks des chaînes de caractères avec un
+\texttt{printf} ralenti. Sans protection, la sortie est entrelacée :
+\begin{center}\ttfamily\small abcdefgh\quad 12abcdefgh\quad 345abcdefgh\quad 678abcdefgh …\end{center}
+Avec un sémaphore binaire créé plein, chaque ligne sort entière :
+
+\begin{lstlisting}[caption={Exclusion mutuelle sous VxWorks (d'après l'exemple du cours).}]
+SEM_ID semEcran;
+void codeTacheLettre(void) {
+    for (;;) {
+        semTake(semEcran, WAIT_FOREVER);   /* entree en section critique */
+        printfSlow("abcdefgh\n");
+        semGive(semEcran);                 /* sortie                     */
+        taskDelay(1);
+    }
+}
+int main(void) {
+    semEcran = semBCreate(SEM_Q_FIFO, SEM_FULL);   /* valeur initiale 1 */
+    /* ... taskSpawn des deux taches ... */
+}
+\end{lstlisting}
+
+\noindent Sous VxWorks, on préfère en pratique un vrai \textbf{mutex} (\texttt{semMCreate}) : il a un propriétaire
+(seule la tâche qui l'a pris peut le rendre), il peut être repris récursivement par la même tâche, et il
+accepte l'option \texttt{SEM\_INVERSION\_SAFE} qui active l'héritage de priorité (\cref{ch:ressources}).
+
+\subsection{Synchronisation unilatérale (valeur initiale 0)}
+
+Une tâche attend un événement signalé par une ISR ou par une autre tâche, sans échange de données. Le
+sémaphore est créé \emph{vide} : la tâche qui fait \texttt{take} bloque jusqu'au \texttt{give}. Avec un
+sémaphore \emph{compteur}, les événements non encore traités s'accumulent ; avec un sémaphore binaire,
+plusieurs \texttt{give} successifs ne comptent que pour un.
+
+\begin{lstlisting}
+SEM_ID semIT = semBCreate(SEM_Q_PRIORITY, SEM_EMPTY);       /* valeur initiale 0 */
+void isrCapteur(void) { acquitterIT(); semGive(semIT); }    /* une ISR ne fait que give */
+void tacheTraitement(void) {
+    for (;;) { semTake(semIT, WAIT_FOREVER); traiterMesure(); }
+}
+\end{lstlisting}
+
+\subsection{Rendez-vous bilatéral (deux sémaphores à 0)}
+
+Deux tâches doivent s'attendre mutuellement avant de continuer. Chacune signale l'autre puis attend son
+signal. Un rendez-vous bilatéral est impossible entre une tâche et une ISR, puisqu'une ISR ne peut pas attendre.
+
+\begin{lstlisting}
+/* semA et semB crees vides (SEM_EMPTY) */
+void tache1(void) { for (;;) { travail1(); semGive(semA); semTake(semB, WAIT_FOREVER); suite1(); } }
+void tache2(void) { for (;;) { travail2(); semGive(semB); semTake(semA, WAIT_FOREVER); suite2(); } }
+\end{lstlisting}
+
+\begin{attention}[Ordre give/take dans un rendez-vous]
+Si les deux tâches commençaient par \texttt{semTake}, chacune attendrait un signal que l'autre ne peut plus
+envoyer : c'est un interblocage. Il faut \emph{d'abord signaler, ensuite attendre}.
+\end{attention}
+
+\subsection{Sémaphore compteur : ressources multiples et producteur/consommateur}
+
+Un sémaphore initialisé à $N$ gère un ensemble de $N$ ressources identiques (par exemple $N$ tampons DMA).
+Le schéma producteur/consommateur sur un tampon circulaire de $N$ cases combine les trois usages :
+
+\begin{lstlisting}[caption={Producteur/consommateur sur un tampon de N cases.}]
+SEM_ID vides  = semCCreate(SEM_Q_PRIORITY, N);   /* N cases libres au depart       */
+SEM_ID pleins = semCCreate(SEM_Q_PRIORITY, 0);   /* aucune donnee au depart       */
+SEM_ID mtx    = semMCreate(SEM_Q_PRIORITY | SEM_INVERSION_SAFE);
+void producteur(void) { for (;;) { d = produire();
+    semTake(vides, WAIT_FOREVER); semTake(mtx, WAIT_FOREVER);
+    deposer(d); semGive(mtx); semGive(pleins); } }
+void consommateur(void) { for (;;) {
+    semTake(pleins, WAIT_FOREVER); semTake(mtx, WAIT_FOREVER);
+    d = retirer(); semGive(mtx); semGive(vides); consommer(d); } }
+\end{lstlisting}
+
+\noindent C'est exactement ce que réalise une file de messages du noyau, présentée ci-dessous.
+
+\section{Communication entre tâches\enspace\Appro}
+
+Trois mécanismes sont disponibles (\cref{fig:comm}) :
+\begin{itemize}
+  \item la \textbf{variable partagée}, la plus rapide, mais qui exige une protection (sémaphore ou masquage) et
+        ne synchronise pas ;
+  \item la \textbf{boîte aux lettres} (\emph{mailbox}) : une seule place, contenant en général un
+        \emph{pointeur} vers le message ; elle combine communication et synchronisation (un \texttt{pend}
+        sur une boîte vide bloque) ; plusieurs écrivains et plusieurs lecteurs sont possibles ;
+  \item la \textbf{file de messages} (\emph{message queue}) : une boîte aux lettres à plusieurs places, gérée en
+        FIFO (parfois en LIFO pour les messages urgents) \ingo{§3.2.3}.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+\node[draw,thick,circle,fill=tA,minimum size=10mm] (p) at (0,0) {T1};
+\node[draw,thick,circle,fill=tB,minimum size=10mm] (c) at (5,0) {T2};
+\draw[thick,fill=hw] (2,-0.35) rectangle (3,0.35);
+\draw[thick] (2,0.35) -- (2,0.55) (3,0.35) -- (3,0.55) (2,-0.35) -- (2,-0.55) (3,-0.35) -- (3,-0.55);
+\draw[arr] (p) -- node[above,font=\scriptsize] {POST} (2,0);
+\draw[arr] (3,0) -- node[above,font=\scriptsize] {PEND} (c);
+\node[font=\scriptsize] at (4,-0.6) {timeout};
+\node[font=\small\bfseries] at (2.5,-1.3) {boîte aux lettres (1 place)};
+\begin{scope}[xshift=7.5cm]
+\node[draw,thick,circle,fill=tD,minimum size=10mm] (p) at (0,0) {ISR};
+\node[draw,thick,circle,fill=tB,minimum size=10mm] (c) at (6,0) {T2};
+\foreach \i in {0,...,4} \draw[thick,fill=hw] (1.8+\i*0.5,-0.35) rectangle ++(0.5,0.7);
+\draw[arr] (p) -- node[above,font=\scriptsize] {POST} (1.8,0);
+\draw[arr] (4.3,0) -- node[above,font=\scriptsize] {PEND} (c);
+\node[font=\scriptsize] at (3.05,0.6) {$N$ places};
+\node[font=\small\bfseries] at (3,-1.3) {file de messages (FIFO)};
+\end{scope}
+\end{tikzpicture}
+\caption{Boîte aux lettres et file de messages (d'après Labrosse, figures 2-16 et 2-17). Le récepteur peut
+attendre avec un délai maximal (\emph{timeout}) ; une ISR ne peut que déposer, sans attendre.}
+\label{fig:comm}
+\end{figure}
+
+\noindent Une boîte aux lettres peut d'ailleurs simuler un sémaphore binaire : boîte pleine = ressource libre.
+Les services standard sont : initialiser, déposer (\texttt{POST}), attendre (\texttt{PEND}, avec délai
+maximal) et lire sans bloquer (\texttt{ACCEPT}).
+
+\section{Interblocage\enspace\Appro}
+\label{sec:deadlock}
+
+Ingo montre un interblocage par l'exemple \ingo{fig.~3.24} : deux tâches prennent deux sémaphores dans un ordre
+différent. SysTRe formalise le phénomène. On utilise la terminologie suivante : \emph{demander} une ressource,
+c'est demander le sémaphore d'exclusion qui la protège ; la \emph{posséder}, c'est détenir ce sémaphore ;
+la \emph{libérer}, c'est le rendre.
+
+\begin{encadre}{Conditions de Coffman (1971)}
+Un interblocage ne peut se produire que si les quatre conditions suivantes sont \textbf{simultanément} réunies :
+\begin{enumerate}[nosep]
+  \item \textbf{Exclusion mutuelle} : chaque ressource est allouée à au plus une tâche à la fois.
+  \item \textbf{Détention et attente} (\emph{hold and wait}) : une tâche qui détient une ressource peut en
+        demander d'autres.
+  \item \textbf{Pas de préemption des ressources} : seule la tâche qui possède une ressource peut la libérer.
+  \item \textbf{Attente circulaire} : il existe une chaîne de tâches dont chacune attend une ressource détenue
+        par la suivante, la dernière attendant une ressource détenue par la première.
+\end{enumerate}
+\end{encadre}
+
+\subsection{Graphe d'allocation de ressources}
+
+L'état d'allocation se représente par un graphe biparti (\cref{fig:rag}) :
+\begin{itemize}[nosep]
+  \item les tâches sont des \textbf{cercles}, les ressources des \textbf{rectangles} (un exemplaire chacune) ;
+  \item un arc \textbf{ressource → tâche} signifie que la ressource est \emph{allouée} à la tâche ;
+  \item un arc \textbf{tâche → ressource} signifie que la tâche \emph{attend} la ressource.
+\end{itemize}
+Avec des ressources à un seul exemplaire, \textbf{il y a interblocage si et seulement si le graphe contient un
+cycle}.
+
+\begin{exemple}{trois tâches et trois ressources}
+Une tâche d'acquisition $A$ utilise le bus SPI puis écrit dans la mémoire partagée ; une tâche de
+journalisation $J$ verrouille la mémoire partagée puis la carte SD ; une tâche de mise à jour $M$ verrouille
+la carte SD puis le bus SPI (pour reprogrammer un capteur). Chacune garde la première ressource pendant
+qu'elle demande la seconde. Considérons deux scénarios :
+\begin{enumerate}[nosep]
+  \item $A$ prend SPI, $J$ prend MEM, $M$ prend SD, puis $A$ demande MEM, $J$ demande SD, $M$ demande SPI ;
+  \item $A$ prend SPI, $A$ prend MEM, $J$ demande MEM, $M$ prend SD, $M$ demande SPI.
+\end{enumerate}
+\end{exemple}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize,
+  tk/.style={draw,thick,circle,minimum size=9mm,fill=#1},
+  rs/.style={draw,thick,minimum width=11mm,minimum height=7mm,fill=hw},
+  alw/.style={-{Stealth[length=5pt]},thick,kth},
+  atw/.style={-{Stealth[length=5pt]},thick,bad,dashed}]
+\begin{scope}
+\node[rs] (spi) at (0,2) {SPI}; \node[rs] (mem) at (2.4,2) {MEM}; \node[rs] (sd) at (4.8,2) {SD};
+\node[tk=tA] (A) at (0,0) {$A$}; \node[tk=tB] (J) at (2.4,0) {$J$}; \node[tk=tC] (M) at (4.8,0) {$M$};
+\draw[alw] (spi) -- (A); \draw[alw] (mem) -- (J); \draw[alw] (sd) -- (M);
+\draw[atw] (A) -- (mem); \draw[atw] (J) -- (sd); \draw[atw] (M) to[bend left=10] (spi);
+\node[font=\small\bfseries,align=center] at (2.4,-1.1) {scénario 1 : cycle\\$A\to$MEM$\to J\to$SD$\to M\to$SPI$\to A$ : \textcolor{bad}{interblocage}};
+\end{scope}
+\begin{scope}[xshift=8cm]
+\node[rs] (spi) at (0,2) {SPI}; \node[rs] (mem) at (2.4,2) {MEM}; \node[rs] (sd) at (4.8,2) {SD};
+\node[tk=tA] (A) at (0,0) {$A$}; \node[tk=tB] (J) at (2.4,0) {$J$}; \node[tk=tC] (M) at (4.8,0) {$M$};
+\draw[alw] (spi) -- (A); \draw[alw] (mem) -- (A); \draw[alw] (sd) -- (M);
+\draw[atw] (J) -- (mem); \draw[atw] (M) to[bend left=10] (spi);
+\node[font=\small\bfseries,align=center] at (2.4,-1.1) {scénario 2 : pas de cycle\\$A$ finira et libérera SPI et MEM};
+\end{scope}
+\node[font=\scriptsize] at (6.4,2.9) {\textcolor{kth}{$\longrightarrow$} allouée à \qquad \textcolor{bad}{\tikz[baseline=-0.6ex]\draw[-{Stealth[length=4pt]},thick,dashed] (0,0)--(0.6,0);} attend};
+\end{tikzpicture}
+\caption{Graphes d'allocation de ressources des deux scénarios. Seul le premier contient un cycle.}
+\label{fig:rag}
+\end{figure}
+
+\subsection{Prévenir l'interblocage}
+
+Il suffit de rendre impossible \emph{une} des quatre conditions :
+\begin{itemize}
+  \item \textbf{casser l'attente circulaire} : imposer un \emph{ordre global} d'acquisition des ressources
+        (toujours SPI avant MEM avant SD) et le respecter dans toutes les tâches ; c'est la solution la plus
+        utilisée et celle attendue au DS (« modifier deux lignes de code ») ;
+  \item \textbf{casser la détention et l'attente} : acquérir toutes les ressources d'un coup, ou n'en
+        détenir qu'une à la fois (fusionner deux sémaphores en un seul) ;
+  \item \textbf{autoriser la préemption} : utiliser un délai maximal (\texttt{semTake(s, timeout)}) et, en
+        cas d'échec, relâcher ce que l'on détient et recommencer ; attention au risque de \emph{livelock} ;
+  \item \textbf{utiliser un protocole adapté} : le protocole à plafond de priorité (OCPP/ICPP,
+        \cref{ch:ressources}) rend l'interblocage impossible sur monoprocesseur.
+\end{itemize}
+
+\subsection{Le dîner des philosophes}
+
+Cinq philosophes alternent entre penser et manger ; il y a cinq baguettes, une entre chaque paire de voisins,
+et il faut les deux baguettes voisines pour manger. Si chacun prend d'abord la baguette de gauche puis attend
+celle de droite, tous peuvent se retrouver avec une baguette en main : c'est l'attente circulaire. Solutions :
+numéroter les baguettes et prendre toujours la plus petite d'abord (ordre global), ou n'admettre à table que
+quatre philosophes à la fois (un sémaphore compteur initialisé à 4). Un ordonnancement maladroit peut aussi
+provoquer la \textbf{famine} d'un philosophe qui ne trouve jamais ses deux baguettes libres en même temps ;
+un sémaphore \emph{fort} (FIFO) l'évite \ingo{algorithmes 3.3--3.4}.

@@ -1,0 +1,410 @@
+\chapter{Corrigés}
+\label{ch:corriges}
+
+% ---------------------------------------------------------------------------------------------
+\corr{Statistiques glissantes partagées}{concurrence}
+
+\begin{enumerate}
+  \item Sous VxWorks, une petite valeur signifie une priorité haute : \texttt{taskMoy} (10) est plus prioritaire que
+        \texttt{taskAcq} (20).
+  \item Non. Dans une exécution séquentielle, \texttt{h.somme} est mise à jour en même temps que le tableau : à la fin
+        de chaque tour de boucle, elle vaut exactement la somme des \texttt{h.nb} premières valeurs. Le test ne devrait
+        jamais échouer.
+  \item \texttt{taskAcq}, la moins prioritaire, tourne dès que \texttt{taskMoy} dort. À chaque tick,
+        \texttt{taskDelay(1)} expire : \texttt{taskMoy} devient prête et, plus prioritaire, \textbf{préempte}
+        \texttt{taskAcq} là où elle en est. Scénario : \texttt{taskAcq} vient d'exécuter
+        \texttt{h.val[i] = v;} mais pas encore \texttt{h.somme += v;} quand le tick survient. \texttt{taskMoy} calcule
+        \texttt{s}, qui contient déjà la nouvelle valeur $v$, et la compare à \texttt{h.somme}, qui ne la contient pas
+        encore : \texttt{s - somme} $=v$. Ici $4127-4093=34$, la mesure en cours d'ajout. (Une préemption entre
+        \texttt{h.somme -= h.val[i]} et \texttt{h.val[i] = v} donne le même symptôme avec l'ancienne valeur.)
+        La suite d'instructions de mise à jour est une \textbf{section critique} non protégée.
+  \item On protège la structure par un mutex, créé avant les tâches :
+\begin{lstlisting}
+SEM_ID semHist;                                  /* global */
+/* dans main(), avant les taskSpawn : */
+semHist = semMCreate(SEM_Q_PRIORITY | SEM_INVERSION_SAFE);
+
+void taskAcq(void) {
+    int i = 0;
+    while (1) {
+        int v = lireCapteur();                   /* HORS section critique */
+        semTake(semHist, WAIT_FOREVER);
+        h.somme -= h.val[i]; h.val[i] = v; h.somme += v;
+        if (h.nb < N) h.nb++;
+        semGive(semHist);
+        i = (i + 1) % N;                         /* i est local : pas besoin de le proteger */
+    }
+}
+void taskMoy(void) {
+    while (1) {
+        int k, s = 0, somme;
+        taskDelay(1);
+        semTake(semHist, WAIT_FOREVER);
+        for (k = 0; k < h.nb; k++) s += h.val[k];
+        somme = h.somme;                         /* copie locale */
+        semGive(semHist);
+        if (s != somme) printf("incoherence : s=%d somme=%d\n", s, somme);  /* printf hors SC */
+    }
+}
+\end{lstlisting}
+        \texttt{lireCapteur()} est \emph{bloquante} (elle attend une conversion) : appelée dans la section critique, elle
+        garderait le mutex pendant toute la conversion et bloquerait \texttt{taskMoy}, la tâche la plus prioritaire,
+        pendant tout ce temps. Une section critique doit être aussi courte que possible et ne contenir aucun appel
+        bloquant ; de même, le \texttt{printf} (lent) est sorti de la section critique grâce aux copies locales.
+  \item Le mutex a un \textbf{propriétaire} (seule la tâche qui l'a pris peut le rendre, ce qui détecte des erreurs de
+        programmation), il peut être repris récursivement par la même tâche et, surtout, il accepte
+        \texttt{SEM\_INVERSION\_SAFE}, qui active l'héritage de priorité contre l'inversion de priorité non bornée
+        (\cref{ch:ressources}). Un sémaphore binaire n'offre rien de tout cela.
+  \item Non : une ISR ne peut pas faire \texttt{semTake} (elle ne peut pas se bloquer). En revanche, une ISR ne peut pas
+        être préemptée par \texttt{taskMoy} : c'est seulement la lecture faite par \texttt{taskMoy} qu'il faut protéger.
+        On la protège en \textbf{masquant les interruptions} :
+\begin{lstlisting}
+int cle = intLock();                     /* masque les IT */
+memcpy(&copie, &h, sizeof h);            /* copie rapide de la structure */
+intUnlock(cle);                          /* demasque */
+/* calcul et printf sur la copie, interruptions autorisees */
+\end{lstlisting}
+        La section masquée doit être très courte, car elle augmente la latence d'interruption de tout le système
+        (\cref{sec:temps-it}).
+\end{enumerate}
+
+% ---------------------------------------------------------------------------------------------
+\corr{Interblocage dans un robot mobile}{deadlock}
+
+\begin{enumerate}
+  \item Scénario : \emph{taskNav prend semCam ; taskVision prend semLog ; taskDiag prend semMot ; taskNav demande
+        semMot (détenu par taskDiag) ; taskVision demande semCam (détenu par taskNav) ; taskDiag demande semLog
+        (détenu par taskVision).} Chaque tâche attend une ressource détenue par la suivante : le graphe
+        (\cref{fig:corr-rag}, à gauche) contient le cycle Nav → Mot → Diag → Log → Vision → Cam → Nav. Avec des
+        ressources à un exemplaire, un cycle signifie un interblocage.
+  \item Graphe à droite de la \cref{fig:corr-rag}. Il n'y a pas de cycle : taskDiag détient ses deux ressources et
+        n'attend rien. Elle termine et libère semLog puis semMot ; taskVision obtient semLog et taskNav obtient semMot
+        (dans un ordre qui dépend des priorités). taskVision demande ensuite semCam, détenu par taskNav : elle attend,
+        mais taskNav, qui a tout ce qu'il lui faut, termine et libère semCam. Tout le monde progresse : pas
+        d'interblocage.
+  \item Les quatre conditions sont remplies : \emph{exclusion mutuelle} (sémaphores d'exclusion), \emph{détention et
+        attente} (chaque tâche demande un second sémaphore en gardant le premier), \emph{pas de préemption} (seul
+        le propriétaire rend un sémaphore ; \texttt{WAIT\_FOREVER} sans délai maximal), \emph{attente circulaire}
+        possible (question 1).
+  \item On impose un ordre global d'acquisition compatible avec deux des tâches : semCam < semMot < semLog.
+        taskNav (Cam puis Mot) et taskDiag (Mot puis Log) le respectent ; seule taskVision le viole. On inverse ses deux
+        \texttt{semTake} :
+\begin{lstlisting}
+/* taskVision corrigee */
+semTake(semCam, WAIT_FOREVER);
+semTake(semLog, WAIT_FOREVER);
+\end{lstlisting}
+        Toutes les tâches prennent alors les sémaphores dans l'ordre croissant : aucune chaîne d'attente ne peut se
+        refermer sur elle-même. On a supprimé l'\textbf{attente circulaire}. (L'ordre des \texttt{semGive} n'a pas
+        d'influence sur l'interblocage.)
+  \item Oui : un protocole à plafond de priorité (OCPP ou ICPP) rend l'interblocage impossible sur monoprocesseur,
+        à condition que les priorités soient fixes et que l'on connaisse a priori les ressources utilisées par chaque
+        tâche (pour calculer les plafonds). L'héritage de priorité (\texttt{SEM\_INVERSION\_SAFE} de VxWorks) ne
+        suffit pas. En POSIX, c'est l'attribut \texttt{PTHREAD\_PRIO\_PROTECT}.
+\end{enumerate}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize,
+  tk/.style={draw,thick,circle,minimum size=11mm,fill=#1,font=\scriptsize},
+  rs/.style={draw,thick,minimum width=12mm,minimum height=7mm,fill=hw},
+  alw/.style={-{Stealth[length=5pt]},thick,kth},
+  atw/.style={-{Stealth[length=5pt]},thick,bad,dashed}]
+\begin{scope}
+\node[tk=tA] (N) at (0,0) {Nav}; \node[tk=tB] (V) at (2.6,0) {Vision}; \node[tk=tC] (D) at (5.2,0) {Diag};
+\node[rs] (cam) at (0,2.2) {Cam}; \node[rs] (log) at (2.6,2.2) {Log}; \node[rs] (mot) at (5.2,2.2) {Mot};
+\draw[alw] (cam) -- (N); \draw[alw] (log) -- (V); \draw[alw] (mot) -- (D);
+\draw[atw] (N) -- (mot); \draw[atw] (V) -- (cam); \draw[atw] (D) -- (log);
+\node[font=\small\bfseries,align=center] at (2.6,-1.1) {question 1 : cycle, interblocage};
+\end{scope}
+\begin{scope}[xshift=8cm]
+\node[tk=tA] (N) at (0,0) {Nav}; \node[tk=tB] (V) at (2.6,0) {Vision}; \node[tk=tC] (D) at (5.2,0) {Diag};
+\node[rs] (cam) at (0,2.2) {Cam}; \node[rs] (log) at (2.6,2.2) {Log}; \node[rs] (mot) at (5.2,2.2) {Mot};
+\draw[alw] (cam) -- (N); \draw[alw] (log) -- (D); \draw[alw] (mot) -- (D);
+\draw[atw] (N) -- (mot); \draw[atw] (V) -- (log);
+\node[font=\small\bfseries,align=center] at (2.6,-1.1) {question 2 : pas de cycle};
+\end{scope}
+\end{tikzpicture}
+\caption{Graphes d'allocation de l'exercice~\ref{exo:deadlock} (trait plein bleu : ressource allouée ; tirets
+rouges : tâche en attente).}
+\label{fig:corr-rag}
+\end{figure}
+
+% ---------------------------------------------------------------------------------------------
+\corr{Choisir le bon sémaphore}{semaphores}
+
+\begin{enumerate}
+  \item Sémaphore \textbf{compteur} initialisé à \textbf{0}. L'ISR fait \texttt{semGive} à chaque octet, \texttt{tCmd}
+        fait \texttt{semTake} avant de traiter un octet. Un sémaphore binaire perdrait des événements : deux
+        \texttt{give} successifs le laisseraient à 1. (En pratique, une file de messages qui transporte l'octet
+        lui-même est encore mieux : synchronisation et donnée en un seul objet.)
+  \item Sémaphore \textbf{compteur} initialisé à \textbf{3}. Chaque émettrice fait \texttt{semTake} avant de prendre un
+        tampon et \texttt{semGive} après l'avoir rendu ; une quatrième tâche se bloque tant qu'aucun tampon n'est libre.
+        Le choix de \emph{quel} tampon est libre doit lui-même être protégé par un mutex.
+  \item \textbf{Rendez-vous bilatéral} : deux sémaphores binaires \texttt{sG} et \texttt{sD} initialisés à \textbf{0}.
+        \texttt{tGauche} : \texttt{semGive(sG)} puis \texttt{semTake(sD)} ; \texttt{tDroite} : \texttt{semGive(sD)} puis
+        \texttt{semTake(sG)}. Chacune signale qu'elle est prête \emph{avant} d'attendre l'autre ; faire l'inverse
+        provoquerait un interblocage.
+  \item \textbf{Mutex} (libre à la création, donc « valeur » 1) avec héritage de priorité :
+        \texttt{semMCreate(SEM\_Q\_PRIORITY | SEM\_INVERSION\_SAFE)} ; chaque tâche fait \texttt{semTake},
+        accède à la structure, puis \texttt{semGive}. La file \texttt{SEM\_Q\_PRIORITY} réveille la tâche la plus
+        prioritaire en attente. Un protocole à plafond (ICPP) conviendrait aussi.
+\end{enumerate}
+
+% ---------------------------------------------------------------------------------------------
+\corr{RM, EDF ou LST ?}{ordo}
+
+\begin{enumerate}
+  \item $U=\frac{1{,}5}{4}+\frac{1}{3}+\frac{1{,}5}{6}=0{,}375+0{,}333+0{,}25=0{,}958$.
+        \begin{itemize}[nosep]
+          \item $U>\Urm(3)=0{,}780$ : le test de Liu et Layland ne permet pas de conclure pour RM ;
+          \item $U\leq1$ et $D_i=T_i$ : le système est ordonnançable par EDF et par LST, qui sont optimaux.
+        \end{itemize}
+  \item Sous RM, la priorité suit l'inverse de la période : $\tau_2$ ($T=3$) $>$ $\tau_1$ ($T=4$) $>$ $\tau_3$ ($T=6$).
+        Attention : l'indice des tâches de l'énoncé ne correspond pas à leur priorité.
+        \begin{itemize}[nosep]
+          \item $R_2=C_2=1\leq3$ ;
+          \item $R_1$ : $1{,}5\to1{,}5+\ceil{1{,}5/3}\cdot1=2{,}5\to2{,}5$. $R_1=2{,}5\leq4$ ;
+          \item $R_3$ : $1{,}5\to1{,}5+1+1{,}5=4\to1{,}5+\ceil{4/3}\cdot1+\ceil{4/4}\cdot1{,}5=5\to
+                1{,}5+\ceil{5/3}\cdot1+\ceil{5/4}\cdot1{,}5=6{,}5>6$.
+        \end{itemize}
+        $\tau_3$ n'est pas ordonnançable par RM : le test exact échoue, et le chronogramme le confirme.
+  \item Chronogrammes de la \cref{fig:corr-ordo}. Sous RM, $\tau_3$ n'a reçu qu'une unité sur 1,5 à $t=6$ : échéance
+        manquée. Sous EDF et LST, toutes les échéances sont tenues sur $[0;12]$.
+
+        \smallskip
+        \textbf{Laxités LST} aux instants de décision ($L=d-t-C_{\mathrm{rest}}$) :
+        \begin{center}\small
+        \begin{tabular}{@{}lll@{}}
+        \toprule
+        $t$ & laxités des tâches prêtes & élue \\
+        \midrule
+        0 & $L_1=2{,}5$, $L_2=2$, $L_3=4{,}5$ & $\tau_2$ \\
+        1 & $L_1=1{,}5$, $L_3=3{,}5$ & $\tau_1$ \\
+        2 & $L_1=1{,}5$ (en cours), $L_3=2{,}5$ & $\tau_1$, finit à 2,5 \\
+        2,5 & $L_3=2$ & $\tau_3$ \\
+        3 & $L_3=2$ (en cours), $L_2=2$ & égalité : on garde $\tau_3$, finit à 4 \\
+        4 & $L_1=2{,}5$, $L_2=1$ & $\tau_2$ \\
+        5 & $L_1=1{,}5$ & $\tau_1$ \\
+        6 & $L_1=1{,}5$ (en cours), $L_2=2$, $L_3=4{,}5$ & $\tau_1$, finit à 6,5 \\
+        6,5 & $L_2=1{,}5$, $L_3=4$ & $\tau_2$, finit à 7,5 \\
+        7,5 & $L_3=3$ & $\tau_3$ \\
+        8 & $L_1=2{,}5$, $L_3=3$ & $\tau_1$ \\
+        9 & $L_1=2{,}5$ (en cours), $L_2=2$, $L_3=2$ & égalité $\tau_2$/$\tau_3$ : plus petit indice, $\tau_2$ \\
+        10 & $L_1=1{,}5$, $L_3=1$ & $\tau_3$, finit à 11 \\
+        11 & $L_1=0{,}5$ & $\tau_1$, finit à 11,5 \\
+        \bottomrule
+        \end{tabular}
+        \end{center}
+  \item RM est exclu ($\tau_3$ manque son échéance). EDF et LST conviennent tous deux, mais EDF est préférable : ses
+        priorités ne changent qu'aux activations (pas de recalcul à chaque tick) et il provoque moins de
+        préemptions ; sur $[0;12]$, on compte 9 exécutions continues sous EDF contre 11 sous LST. Si le RTOS n'offre que
+        des priorités fixes, il faudrait réduire la charge (par exemple $C_3\leq1$) pour que RM convienne.
+\end{enumerate}
+
+\begin{figure}[p]
+\centering
+\textbf{RM} : $\tau_3$ manque son échéance à $t=6$\par\smallskip
+\input{chronos/ex4-rm}\par\bigskip
+\textbf{EDF}\par\smallskip
+\input{chronos/ex4-edf}\par\bigskip
+\textbf{LST} (laxités aux ticks entiers)\par\smallskip
+\input{chronos/ex4-llf}
+\caption{Corrigé de l'exercice~\ref{exo:ordo}.}
+\label{fig:corr-ordo}
+\end{figure}
+
+% ---------------------------------------------------------------------------------------------
+\corr{Échéances contraintes : RM ou DM}{dm}
+
+\begin{enumerate}
+  \item $U=0{,}3+0{,}267+0{,}2=0{,}767$ et $\Delta=\frac{3}{10}+\frac{4}{6}+\frac{4}{17}=0{,}3+0{,}667+0{,}235=1{,}20$.
+        \begin{itemize}[nosep]
+          \item On a bien $U\leq\Urm(3)=0{,}780$, mais \textbf{le test de Liu et Layland ne s'applique pas} : il suppose
+                $D_i=T_i$, ce qui est faux pour $\tau_2$ et $\tau_3$. C'est le piège de la question.
+          \item $\Delta>1$ : le test de densité (suffisant) ne conclut pas.
+        \end{itemize}
+        Il faut donc une analyse des temps de réponse.
+  \item RM : $\tau_1$ ($T=10$) $>$ $\tau_2$ ($T=15$) $>$ $\tau_3$ ($T=20$).
+        DM : $\tau_2$ ($D=6$) $>$ $\tau_1$ ($D=10$) $>$ $\tau_3$ ($D=17$).
+  \item \textbf{RM} : $R_1=3\leq10$ ; $R_2$ : $4\to4+\ceil{4/10}\cdot3=7\to7$. $R_2=7>D_2=6$ : \textbf{non ordonnançable}.\\
+        \textbf{DM} :
+        \begin{itemize}[nosep]
+          \item $R_2=4\leq6$ ;
+          \item $R_1$ : $3\to3+\ceil{3/15}\cdot4=7\to7$. $R_1=7\leq10$ ;
+          \item $R_3$ : $4\to4+4+3=11\to4+\ceil{11/15}\cdot4+\ceil{11/10}\cdot3=14\to4+4+6=14$. $R_3=14\leq17$.
+        \end{itemize}
+        Toutes les tâches respectent leur échéance : \textbf{ordonnançable par DM}. Comme DM est optimal parmi les
+        priorités fixes quand $D_i\leq T_i$, aucun autre choix de priorités fixes ne ferait mieux.
+  \item \Cref{fig:corr-dm}. Sous DM, le premier job de $\tau_1$ termine à 7, celui de $\tau_3$ à 14 : ce sont bien les
+        pires cas calculés (instant critique à $t=0$).
+\end{enumerate}
+
+\begin{figure}[h]
+\centering
+\textbf{RM} : $\tau_2$ manque son échéance à $t=6$\par\smallskip
+\input{chronos/ex5-rm}\par\bigskip
+\textbf{DM}\par\smallskip
+\input{chronos/ex5-dm}
+\caption{Corrigé de l'exercice~\ref{exo:dm}. Flèches rouges : échéances $D_i<T_i$.}
+\label{fig:corr-dm}
+\end{figure}
+
+% ---------------------------------------------------------------------------------------------
+\corr{Serveur de tâches apériodiques}{serveur}
+
+\begin{enumerate}
+  \item Sous RM, les périodes $4<5<8$ donnent l'ordre $\tau_1>\tau_S>\tau_2$ : le serveur a une priorité intermédiaire.
+  \item \textbf{Scrutation} (\cref{fig:corr-srv}, en haut). À $t=0$, la file est vide : budget perdu. À $t=5$, le
+        serveur trouve $A_1$ (arrivée à 1) et l'exécute de 5 à 6 ; il reste 0,5, servi à la période suivante, de 10 à
+        10,5. $A_1$ termine à \textbf{10,5}. $A_2$ arrive à 11,5 ; à $t=10$ la file était vide de nouvelles
+        demandes et le budget a été perdu après $A_1$ ; $A_2$ est servie à $t=15$ et termine à \textbf{15,5}.
+  \item \textbf{Ajournable} (\cref{fig:corr-srv}, en bas). Le budget de $[0,5[$ est disponible quand $A_1$ arrive :
+        le serveur préempte $\tau_2$ et s'exécute de 1 à 2. Il reste 0,5, servi dès la recharge à $t=5$, de 5 à 5,5.
+        $A_1$ termine à \textbf{5,5}. Le budget de $[10,15[$ est intact à l'arrivée de $A_2$ : servie de 11,5 à 12, elle
+        termine à \textbf{12}. Temps de réponse : 4,5 et 0,5 contre 9,5 et 4 en scrutation.
+  \item \textbf{Scrutation}, serveur vu comme une tâche $(5;1)$ :
+        $R_2$ : $2\to2+\ceil{2/4}\cdot1+\ceil{2/5}\cdot1=4\to2+1+1=4$. $R_2=4$.\\
+        \textbf{Ajournable}, $w_2(t)=C_2+C_S+\ceil{(t-C_S)/T_S}C_S+\ceil{t/T_1}C_1=3+\ceil{(t-1)/5}+\ceil{t/4}$ :
+        $2\to3+1+1=5\to3+1+2=6\to3+\ceil{5/5}+\ceil{6/4}=6$. $R_2=6\leq8$.\\
+        Le serveur ajournable améliore beaucoup le temps de réponse des apériodiques, mais au prix d'un pire temps de
+        réponse garanti plus grand pour les tâches moins prioritaires (6 au lieu de 4), à cause du double impact. Sur le
+        chronogramme, $\tau_2$ a d'ailleurs un temps de réponse de 4 au premier job en ajournable contre 3 en
+        scrutation.
+  \item Un serveur sporadique s'analyse comme une tâche périodique $(5;C_S)$ de priorité intermédiaire.
+        \begin{itemize}[nosep]
+          \item Serveur : $R_S=C_S+\ceil{R_S/4}\cdot1\leq5$ ; pour $C_S=2$, $R_S=2+1=3\leq5$.
+          \item $\tau_2$ : il faut $t\leq8$ tel que $2+\ceil{t/4}+\ceil{t/5}C_S\leq t$. À $t=8$ : $2+2+2C_S\leq8$,
+                soit $C_S\leq2$. À $t=4$ ou $t=5$, on obtiendrait seulement $C_S\leq1$ : le meilleur point est $t=8$.
+        \end{itemize}
+        Le budget maximal est donc $\mathbf{C_S=2}$ (l'utilisation totale vaut alors $0{,}25+0{,}4+0{,}25=0{,}9$).
+\end{enumerate}
+
+\begin{figure}[h]
+\centering
+\textbf{Serveur par scrutation}\par\smallskip
+\input{chronos/ex6-polling}\par\bigskip
+\textbf{Serveur ajournable}\par\smallskip
+\input{chronos/ex6-deferrable}
+\caption{Corrigé de l'exercice~\ref{exo:serveur}.}
+\label{fig:corr-srv}
+\end{figure}
+
+% ---------------------------------------------------------------------------------------------
+\corr{Protocoles d'accès aux ressources}{ressources}
+
+\paragraph{Partie A.}
+\begin{enumerate}
+  \item $A$ est utilisée par $J_1$, $J_3$, $J_4$ : $\Pi(A)=P_1$. $B$ est utilisée par $J_2$, $J_4$ : $\Pi(B)=P_2$.
+  \item \textbf{PIP} (\cref{fig:corr-res}, en haut). $J_4$ prend $B$ à 0,5. $J_3$ (activé à 1) le préempte et prend $A$,
+        libre, à 1,5 : PIP est glouton. $J_3$ termine à 3. $J_2$ (activé à 3) demande $B$ à 3,5 : bloqué directement
+        par $J_4$, qui \textbf{hérite de $P_2$}. $J_4$ finit sa section sur $B$ jusqu'à 5. $J_1$ (activé à 5) le préempte,
+        prend $A$ (libre) et termine à 7. $J_4$, toujours à $P_2$, prend $A$ et exécute sa section imbriquée de 7 à 8,
+        libère $A$ et $B$ et \textbf{redescend à $P_4$}. $J_2$ obtient $B$ et termine à 9,5 ; $J_4$ termine à 10.
+  \item \textbf{OCPP} (\cref{fig:corr-res}, au milieu, avec $\Pi^*(t)$). À 0,5, $J_4$ prend $B$ : $\Pi^*=P_2$.
+        \textbf{À $t=1{,}5$}, $J_3$ demande $A$, qui est \emph{libre} ; mais sa priorité $P_3$ n'est pas strictement
+        supérieure au plafond système $P_2$ : la demande est \textbf{refusée} (blocage par évitement) et $J_4$ hérite
+        de $P_3$. Ce refus anticipe le fait que $J_4$ aura besoin de $A$ plus tard ; il évite qu'un job de priorité
+        supérieure soit ensuite bloqué deux fois. $J_4$ s'exécute de 1,5 à 3. $J_2$ arrive à 3, s'exécute, demande $B$
+        à 3,5 : bloqué, $J_4$ hérite de $P_2$. $J_4$ prend $A$ (autorisé : il détient la ressource dont le plafond est
+        $\Pi^*$), $\Pi^*$ passe à $P_1$, puis il libère tout à 4,5 et redescend à $P_4$. $J_2$ prend $B$ à 4,5. $J_1$ arrive
+        à 5, prend $A$ à 5,5 ($P_1>\Pi^*=P_2$) et termine à 7. $J_2$ termine à 8, $J_3$ prend enfin $A$ et termine à
+        9,5, $J_4$ à 10.
+  \item \textbf{ICPP} (\cref{fig:corr-res}, en bas). $J_4$ prend $B$ à 0,5 et monte à $\Pi(B)=P_2$ : $J_3$ (activé à 1)
+        ne peut pas démarrer. À 2,5, $J_4$ prend $A$ et monte à $P_1$ ; $J_2$, activé à 3, ne démarre pas non plus. À
+        3,5, $J_4$ libère tout et redescend à $P_4$. $J_2$ s'exécute (à $P_2$ dès qu'il prend $B$ à 4), est préempté par
+        $J_1$ à 5, qui termine à 7. $J_2$ termine à 7,5, $J_3$ à 9,5, $J_4$ à 10. Aucun job n'est jamais bloqué
+        \emph{après} avoir démarré.
+  \item Temps de réponse ($f-r$) :
+        \begin{center}\small
+        \begin{tabular}{@{}lccc@{}}
+        \toprule
+         & PIP & OCPP & ICPP \\
+        \midrule
+        $J_1$ & 2 & 2 & 2 \\
+        $J_2$ & 6,5 & 5 & 4,5 \\
+        $J_3$ & 2 & 8,5 & 8,5 \\
+        \bottomrule
+        \end{tabular}
+        \end{center}
+        Avec PIP, $J_3$ profite de ce que $A$ est libre, mais $J_2$, plus prioritaire, est bloqué plus longtemps
+        (de 3,5 à 8, en comptant la préemption légitime par $J_1$) : il attend la fin de \emph{toute} la section
+        critique de $J_4$, y compris la partie imbriquée sur $A$. Les protocoles à plafond sacrifient le job de
+        basse priorité $J_3$ pour garantir que $J_2$ n'est bloqué que par une seule section critique, et d'au plus sa
+        durée. C'est exactement l'objectif de l'analyse temps réel : protéger les tâches prioritaires.
+\end{enumerate}
+
+\begin{figure}[p]
+\centering
+\textbf{PIP}\par\smallskip
+\input{chronos/ex7-pip}\par\bigskip
+\textbf{OCPP}\par\smallskip
+\input{chronos/ex7-ocpp}\par\bigskip
+\textbf{ICPP}\par\smallskip
+\input{chronos/ex7-icpp}
+\caption{Corrigé de la partie A de l'exercice~\ref{exo:ressources}. Hachures : job bloqué ; annotations bleues :
+priorité courante héritée ou plafond pris ; ligne $\Pi^*(t)$ : plafond système sous OCPP ($\Omega$ : aucune ressource
+détenue).}
+\label{fig:corr-res}
+\end{figure}
+
+\paragraph{Partie B.}
+\begin{enumerate}[resume]
+  \item Plafonds : $\Pi(S_1)=P_1$ ($\tau_1$, $\tau_3$), $\Pi(S_2)=P_2$ ($\tau_2$, $\tau_4$), $\Pi(S_3)=P_2$ ($\tau_2$,
+        $\tau_3$, $\tau_4$).
+        \begin{center}\small
+        \begin{tabular}{@{}lcccl@{}}
+        \toprule
+         & NPP & PIP & OCPP/ICPP & justification OCPP/ICPP \\
+        \midrule
+        $B_1$ & 4 & 3 & 3 & seule $S_1$ a un plafond $\geq P_1$ : $\tau_3$ sur $S_1$ (3) \\
+        $B_2$ & 4 & 7 & 4 & $\tau_3$ ($S_1$ : 3, $S_3$ : 2), $\tau_4$ ($S_2$ : 4, $S_3$ : 1,5) : max 4 \\
+        $B_3$ & 4 & 4 & 4 & $\tau_4$ : $S_2$ (4, plafond $P_2\geq P_3$), $S_3$ (1,5) \\
+        $B_4$ & 0 & 0 & 0 & aucune tâche moins prioritaire \\
+        \bottomrule
+        \end{tabular}
+        \end{center}
+        NPP : n'importe quelle section critique d'une tâche moins prioritaire, la plus longue étant 4 ($\tau_4$ sur $S_2$),
+        y compris pour $\tau_1$ qui n'utilise jamais $S_2$.
+        PIP pour $\tau_2$ : une section par tâche moins prioritaire, $3+4=7$ ; une par ressource, $3+4+2=9$ ; on garde
+        $\min=7$. Pour $\tau_3$ : $\min(4,\ 4+1{,}5)=4$.
+  \item Avec OCPP ($U=0{,}53$) :
+        \begin{itemize}[nosep]
+          \item $R_1=3+3=6\leq20$ ;
+          \item $R_2$ : $4+4=8\to8+\ceil{8/20}\cdot3=11\to11$. $R_2=11\leq25$ ;
+          \item $R_3$ : $6+4=10\to10+3+4=17\to17$. $R_3=17\leq50$ ;
+          \item $R_4$ : $10\to10+3+4+6=23\to10+2\cdot3+4+6=26\to10+6+2\cdot4+6=30\to30$. $R_4=30\leq100$.
+        \end{itemize}
+        Le système est ordonnançable.
+\end{enumerate}
+
+% ---------------------------------------------------------------------------------------------
+\corr{Questions de cours}{cours}
+
+\begin{enumerate}
+  \item L'appel peut tomber n'importe où entre deux ticks ; le premier tick compté peut donc arriver presque
+        immédiatement. La tâche redevient prête entre \textbf{20 et 30~ms} après l'appel (elle peut ensuite attendre
+        les tâches plus prioritaires). Pour attendre au moins 30~ms, il faut demander \texttt{taskDelay(4)}.
+  \item Latence $=8+0{,}4=8{,}4$~µs ; réponse $=8{,}4+2=10{,}4$~µs ; retour $=3$~µs. La tâche prioritaire réveillée
+        par l'ISR démarre au plus $10{,}4+5+3=18{,}4$~µs après l'événement.
+  \item En SCHED\_FIFO, une tâche garde le processeur tant qu'aucune tâche \emph{strictement} plus prioritaire n'est
+        prête : le second processus ne s'exécute jamais (sur un cœur). En SCHED\_RR, les deux alternent par quanta. Avec la
+        priorité 81, le second préempte immédiatement le premier.
+  \item Sur un noyau standard, les interruptions réseau et leurs \emph{softirqs} sont traitées dans le noyau, avant
+        tout processus, y compris une tâche SCHED\_FIFO 99. Solutions : noyau PREEMPT\_RT (interruptions threadées,
+        dont on place le thread réseau sous la priorité de la tâche) ; co-noyau (Xenomai) qui traite la tâche dans le
+        domaine temps réel ; sur multicœur, réserver un cœur à la tâche (\texttt{isolcpus}, affinité des IRQ).
+  \item Pour éviter les fautes de page en cours de fonctionnement : le code, les bibliothèques et les données sont
+        chargés à la demande, et une faute de page peut coûter des millisecondes. \texttt{mlockall} charge et verrouille
+        en RAM toutes les pages présentes et futures. Ce n'est pas suffisant pour la pile, dont les pages ne sont
+        allouées qu'au premier accès : il faut la « pré-toucher » au démarrage avec un tableau local de la taille
+        maximale prévue.
+  \item \texttt{printf} est un appel système Linux : la tâche passe en \textbf{mode secondaire}, est ordonnancée par
+        Linux et perd ses garanties temps réel jusqu'à son retour en mode primaire. Il faut écrire dans un tampon et
+        laisser une tâche non temps réel faire l'affichage (ou utiliser les services d'affichage temps réel de Xenomai).
+  \item Oui en mode utilisateur : l'ordonnancement des processus a toujours été préemptif. S'il est dans un appel
+        système, la préemption est différée jusqu'au retour en mode utilisateur.
+  \item Il faut recalculer les laxités à chaque tick (surcoût), connaître le temps d'exécution restant de chaque job,
+        et les laxités voisines provoquent des préemptions à répétition (\emph{thrashing}). EDF offre la même optimalité
+        sur monoprocesseur à moindre coût.
+\end{enumerate}

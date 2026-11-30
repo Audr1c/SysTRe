@@ -1,0 +1,286 @@
+\chapter{Ordonnancement avec ressources partagées}
+\label{ch:ressources}
+
+Dès que des tâches partagent des ressources protégées par des sémaphores, elles ne sont plus indépendantes : une
+tâche peut être \emph{bloquée} par une tâche moins prioritaire qui détient la ressource. Ce chapitre reprend
+le §3.6 d'Ingo et le complète par le protocole ICPP et une méthode systématique de calcul des temps de blocage.
+
+\section{Tâches dépendantes et temps de blocage\enspace\Vu}
+
+\begin{rappel}{§3.6.1 : modèle de ressource}
+Une section critique $z_{i,k}$ de la tâche $\tau_i$ commence par un verrouillage $L(S_k)$ (\texttt{wait},
+\texttt{semTake}) et finit par le déverrouillage $U(S_k)$ (\texttt{signal}, \texttt{semGive}) ; $\delta_{i,k}$
+désigne la durée de la plus longue section critique de $\tau_i$ sur $S_k$. Les sections imbriquées sont supposées
+\emph{correctement imbriquées} (libérées dans l'ordre inverse de leur acquisition). Ingo note les jobs $J_i$ et leurs
+priorités $P_i$, \textbf{1 étant la plus haute}.
+\end{rappel}
+
+Le blocage s'ajoute aux tests du \cref{ch:ordo} par le terme $B_i$ de l'équation~\eqref{eq:rta} :
+$R_i=C_i+B_i+\sum_{j<i}\ceil{R_i/T_j}C_j$. Tout l'enjeu des protocoles est de \textbf{borner} $B_i$, puis de le
+\textbf{calculer}. La résolution exacte du problème d'ordonnancement avec ressources est NP-difficile, et il n'existe
+pas d'algorithme en ligne optimal : on se contente de protocoles qui garantissent de bonnes bornes.
+
+\section{L'inversion de priorité\enspace\Vu}
+
+Il y a \textbf{inversion de priorité} lorsqu'un job de basse priorité s'exécute alors qu'un job plus prioritaire
+prêt attend. Elle est inévitable dès qu'il y a exclusion mutuelle (le job prioritaire doit attendre la fin de la
+section critique), mais elle devient \textbf{non bornée} lorsque des jobs de priorité intermédiaire, qui n'utilisent
+pas la ressource, prolongent l'attente.
+
+\begin{exemple}{inversion de priorité non bornée}
+Trois jobs à priorités fixes partagent une ressource $S$ :
+\begin{center}\small
+\begin{tabular}{@{}cccl@{}}
+\toprule
+Job & activation & priorité & déroulement \\
+\midrule
+$J_1$ & 4 & 1 (haute) & 1 hors section, 1 dans $S$, 1 hors section \\
+$J_2$ & 2 & 2 & 4 hors section (n'utilise pas $S$) \\
+$J_3$ & 0 & 3 (basse) & 1 hors section, 4 dans $S$, 1 hors section \\
+\bottomrule
+\end{tabular}
+\end{center}
+Sans protocole (\cref{fig:inv-none}), $J_3$ prend $S$ à $t=1$. $J_2$ la préempte à $t=2$, puis $J_1$ préempte $J_2$
+à $t=4$ et demande $S$ à $t=5$ : bloqué (hachures). C'est $J_2$, qui n'a rien à voir avec $S$, qui reprend la main
+jusqu'à $t=7$, et seulement ensuite $J_3$ termine sa section critique. $J_1$ finit à $t=12$ : temps de réponse 8
+pour 3 unités de calcul. Plus il y a de tâches intermédiaires, plus ce retard grandit : c'est le scénario de la
+mission Mars Pathfinder (1997), dont le système VxWorks se réinitialisait en boucle jusqu'à ce que l'héritage de
+priorité soit activé à distance sur le mutex en cause.
+\end{exemple}
+
+\begin{figure}[h]
+\centering
+\input{chronos/ch8-inv-none}
+\caption{Inversion de priorité non bornée : $J_1$ est bloqué de 5 à 10 (hachures), dont 2 unités pendant
+lesquelles $J_2$, de priorité intermédiaire, s'exécute. La lettre S marque les sections critiques.}
+\label{fig:inv-none}
+\end{figure}
+
+\begin{rappel}{§3.6.2, figures 3.21 et 3.22}
+L'exercice du cours de Mancini (trois tâches EDF, une ressource $R$, puis la même chose avec une section critique
+raccourcie à 2,5) est exactement l'exemple d'Ingo : la figure 3.21 montre l'inversion, la figure 3.22
+l'\emph{anomalie temporelle} — raccourcir une section critique fait \emph{manquer} son échéance à $J_1$.
+\end{rappel}
+
+\section{Le protocole à héritage de priorité (PIP)\enspace\Vu}
+
+\begin{encadre}{Héritage de priorité (Sha, Rajkumar, Lehoczky, 1990 ; Ingo §3.6.4)}
+Chaque tâche a une priorité initiale (assignée). Sa \textbf{priorité courante} est le maximum entre sa priorité
+initiale et la priorité des tâches qu'elle bloque. Concrètement : quand $J_h$ se bloque sur une ressource détenue
+par $J_l$, $J_l$ \emph{hérite} de la priorité courante de $J_h$ jusqu'à ce qu'il libère la ressource ; l'héritage est
+transitif. Une ressource libre est toujours accordée (protocole « glouton »).
+\end{encadre}
+
+Sur l'exemple précédent (\cref{fig:inv-pip}), $J_3$ hérite de la priorité 1 dès que $J_1$ se bloque à $t=5$ ;
+$J_2$ ne peut plus s'intercaler. $J_1$ termine à $t=10$ : le blocage est réduit à la seule section critique
+restante de $J_3$.
+
+\begin{figure}[h]
+\centering
+\input{chronos/ch8-inv-pip}
+\caption{Même exemple avec héritage de priorité : à $t=5$, $J_3$ passe à la priorité $P_1$ (annotation bleue) et
+termine sa section critique avant $J_2$.}
+\label{fig:inv-pip}
+\end{figure}
+
+\paragraph{Limites.} PIP empêche l'inversion non bornée mais :
+\begin{itemize}[nosep]
+  \item un job peut être bloqué \emph{plusieurs fois} : une fois par ressource qu'il demande, ou une fois par job moins
+        prioritaire qui détient une ressource utile (\emph{blocage en chaîne}), ce qui rend $B_i$ grand et pénible à
+        calculer ;
+  \item un job qui n'utilise aucune ressource peut subir un \emph{blocage par héritage} (un job moins prioritaire a
+        hérité d'une priorité supérieure à la sienne) ;
+  \item il \textbf{n'empêche pas l'interblocage} (\cref{fig:dead}, en haut).
+\end{itemize}
+
+\section{Les protocoles à plafond de priorité\enspace\Appro}
+
+Le \textbf{plafond} (\emph{priority ceiling}) d'une ressource $S_k$ est la plus haute priorité des tâches qui
+l'utilisent : $\Pi(S_k)=\max\{P_i \mid \tau_i \text{ utilise } S_k\}$. Il se calcule hors ligne : il faut donc connaître
+à l'avance quelles tâches utilisent quelles ressources, et les priorités doivent être fixes.
+
+\subsection{OCPP : \emph{Original Ceiling Priority Protocol}}
+
+\begin{attention}[Vocabulaire]
+Le protocole qu'Ingo appelle simplement « priority ceiling protocol » (PCP, §3.6.5, d'après Liu) est l'\textbf{OCPP}
+du cours de SysTRe. L'exemple déroulé à cinq jobs et deux ressources des figures 3.28--3.29 d'Ingo est un excellent
+exercice de révision.
+\end{attention}
+
+\begin{encadre}{Règles d'OCPP}
+\begin{enumerate}[nosep]
+  \item Chaque tâche a une priorité statique initiale ; chaque ressource a un plafond.
+  \item \textbf{Héritage} : la priorité courante d'une tâche est le maximum entre sa priorité initiale et la priorité
+        des tâches qu'elle bloque (comme PIP).
+  \item \textbf{Allocation} : une tâche n'obtient une ressource \emph{libre} que si sa priorité courante est
+        \emph{strictement supérieure} aux plafonds de toutes les ressources détenues par les \emph{autres} tâches
+        (le \emph{plafond système}) ; sinon elle est bloquée, et la tâche qui détient la ressource de plus haut
+        plafond hérite de sa priorité.
+\end{enumerate}
+\end{encadre}
+
+OCPP est « non glouton » : une ressource libre peut être refusée. C'est ce refus anticipé (\emph{blocage par
+évitement}) qui garantit les deux propriétés fondamentales (Liu, théorèmes 8.1 et 8.2) :
+\begin{itemize}[nosep]
+  \item \textbf{pas d'interblocage} ;
+  \item un job est bloqué \textbf{au plus une fois}, pendant au plus la durée d'\textbf{une} section critique d'un job
+        moins prioritaire.
+\end{itemize}
+
+\subsection{ICPP : \emph{Immediate Ceiling Priority Protocol}\enspace\Nouv}
+
+\begin{encadre}{Règles d'ICPP}
+\begin{enumerate}[nosep]
+  \item Chaque tâche a une priorité statique initiale ; chaque ressource a un plafond.
+  \item Dès qu'une tâche \textbf{prend} une ressource, sa priorité courante devient le maximum entre sa priorité
+        initiale et le plafond des ressources qu'elle détient ; elle la retrouve en libérant la ressource.
+  \item Une tâche ne peut donc s'exécuter que si sa priorité est supérieure aux plafonds des ressources détenues
+        par les autres.
+\end{enumerate}
+\end{encadre}
+
+Une tâche ne se bloque donc jamais \emph{au moment de demander} une ressource : si une tâche plus prioritaire
+pouvait la vouloir, le détenteur s'exécute à un niveau qui empêche cette tâche de démarrer. Le blocage a lieu
+\emph{avant} le début de l'exécution. On retrouve les mêmes garanties qu'OCPP (au plus un blocage, d'au plus une
+section critique ; pas d'interblocage) avec une mise en œuvre bien plus simple : pas de plafond système à suivre,
+pas d'héritage à propager, et moins de changements de contexte.
+
+Sur notre exemple (\cref{fig:inv-icpp}), le plafond de $S$ est 1 : $J_3$ s'exécute à la priorité 1 de $t=1$ à $t=5$.
+$J_2$ (activé à 2) et $J_1$ (activé à 4) ne démarrent qu'ensuite ; $J_1$ termine à $t=8$ (temps de réponse 4).
+Avec une seule ressource utilisée par la tâche la plus prioritaire, ICPP se comporte ici exactement comme le
+protocole non préemptif NPP \ingo{§3.6.3}.
+
+\begin{figure}[h]
+\centering
+\input{chronos/ch8-inv-icpp}
+\caption{Même exemple avec ICPP : $J_3$ monte au plafond de $S$ dès qu'il la prend ($\to P_1$) ; $J_1$ et $J_2$
+sont retardés \emph{avant} de démarrer, puis ne sont plus jamais bloqués.}
+\label{fig:inv-icpp}
+\end{figure}
+
+\begin{encadre}{ICPP dans les systèmes réels}
+POSIX : attribut de mutex \texttt{PTHREAD\_PRIO\_PROTECT} avec \texttt{pthread\_mutexattr\_setprioceiling}. Ada :
+\texttt{pragma Locking\_Policy(Ceiling\_Locking)} avec un \texttt{pragma Priority} sur l'objet protégé
+\ingo{App.~D.6.4} ; c'est aussi le protocole imposé par le profil Ravenscar. OSEK/AUTOSAR : \emph{OSEK Priority
+Ceiling Protocol}. À l'inverse, VxWorks (\texttt{SEM\_INVERSION\_SAFE}), FreeRTOS (mutex) et Linux
+(\texttt{PTHREAD\_PRIO\_INHERIT}) implantent l'héritage de priorité.
+\end{encadre}
+
+\subsection{Interblocage : PIP contre les protocoles à plafond}
+
+\begin{exemple}{deux ressources prises dans un ordre différent}
+$J_1$ (priorité 1, activé à $t=1$) prend $S_2$ puis, sans la relâcher, $S_1$. $J_2$ (priorité 2, activé à $t=0$)
+prend $S_1$ puis $S_2$. Chaque section dure 1, les parties hors section 0,5. Les deux plafonds valent 1
+(\cref{fig:dead}).
+\begin{itemize}
+  \item \textbf{PIP} : $J_2$ prend $S_1$ à 0,5 ; $J_1$ le préempte à 1 et prend $S_2$ (libre) à 1,5 ; à 2,5 il demande
+        $S_1$, détenue par $J_2$ : bloqué, $J_2$ hérite. À 3, $J_2$ demande $S_2$, détenue par $J_1$ : bloqué.
+        \textbf{Interblocage} : plus rien ne s'exécute.
+  \item \textbf{OCPP} : à 1,5, $J_1$ demande $S_2$, libre ; mais le plafond système vaut 1 ($S_1$ est détenue par $J_2$)
+        et la priorité de $J_1$ n'est pas strictement supérieure : refus. $J_2$ hérite, termine ses sections
+        critiques, et $J_1$ s'exécute ensuite.
+  \item \textbf{ICPP} : $J_2$ passe à la priorité 1 dès qu'il prend $S_1$ à 0,5 ; $J_1$, activé à 1, ne peut pas
+        démarrer avant que $J_2$ ait tout libéré à 2,5.
+\end{itemize}
+\end{exemple}
+
+\begin{figure}[h]
+\centering
+\textbf{PIP : interblocage à $t=3$}\par\smallskip
+\input{chronos/ch8-dead-pip}\par\bigskip
+\textbf{OCPP}\par\smallskip
+\input{chronos/ch8-dead-ocpp}\par\bigskip
+\textbf{ICPP}\par\smallskip
+\input{chronos/ch8-dead-icpp}
+\caption{Deux jobs qui prennent $S_1$ et $S_2$ dans des ordres opposés. PIP laisse se former le cycle d'attente ;
+OCPP et ICPP l'empêchent.}
+\label{fig:dead}
+\end{figure}
+
+\section{Calculer les temps de blocage\enspace\Appro}
+
+Notons $\Pi(S_k)$ le plafond de $S_k$ et considérons une tâche $\tau_i$. Seules les sections critiques des tâches
+\emph{moins prioritaires} que $\tau_i$, portant sur des ressources de plafond \emph{supérieur ou égal} à $P_i$,
+peuvent bloquer $\tau_i$ (directement, par héritage ou par évitement).
+
+\begin{encadre}{Bornes du temps de blocage $B_i$}
+\begin{description}[nosep,leftmargin=0pt]
+  \item[NPP] $B_i=\max\{\delta_{j,k} \mid P_j<P_i\}$ : n'importe quelle section critique d'une tâche moins prioritaire,
+        quelle que soit la ressource.
+  \item[OCPP, ICPP] $B_i=\max\{\delta_{j,k} \mid P_j<P_i,\ \Pi(S_k)\geq P_i\}$ : \emph{une seule} section critique.
+  \item[PIP] au plus une section critique par tâche moins prioritaire \emph{et} au plus une par ressource :
+        \[ B_i \leq \min\Big(\sum_{j:P_j<P_i}\ \max_{k:\Pi(S_k)\geq P_i}\delta_{j,k}\ ,\ \sum_{k:\Pi(S_k)\geq P_i}\ \max_{j:P_j<P_i}\delta_{j,k}\Big). \]
+\end{description}
+\end{encadre}
+
+\begin{exemple}{calcul de $B_i$ puis analyse des temps de réponse}
+Quatre tâches sous RM, $\tau_1(10,2)$, $\tau_2(15,3)$, $\tau_3(30,5)$, $\tau_4(60,8)$, partagent trois ressources ;
+le tableau donne les $\delta_{i,k}$ (« – » : ressource non utilisée).
+\begin{center}\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & $R_1$ & $R_2$ & $R_3$ \\
+\midrule
+$\tau_1$ & 1 & – & 0,5 \\
+$\tau_2$ & – & 1 & – \\
+$\tau_3$ & 2 & – & – \\
+$\tau_4$ & – & 3 & 2 \\
+\midrule
+plafond $\Pi$ & $P_1$ & $P_2$ & $P_1$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{OCPP / ICPP.}
+\begin{itemize}[nosep]
+  \item $\tau_1$ : ressources de plafond $\geq P_1$ : $R_1,R_3$ ; tâches moins prioritaires qui les utilisent :
+        $\tau_3$ ($R_1$ : 2), $\tau_4$ ($R_3$ : 2). $B_1=2$.
+  \item $\tau_2$ : toutes les ressources ont un plafond $\geq P_2$ ; candidats $\tau_3$ ($R_1$ : 2), $\tau_4$ ($R_2$ : 3,
+        $R_3$ : 2). $B_2=3$. (Notez que $\tau_2$ peut être bloquée par $\tau_3$ sur $R_1$, qu'elle n'utilise pas.)
+  \item $\tau_3$ : seul candidat $\tau_4$ : $B_3=\max(3,2)=3$.
+  \item $\tau_4$ : aucune tâche moins prioritaire : $B_4=0$.
+\end{itemize}
+\textbf{NPP} : $B_1=B_2=B_3=3$ (la plus longue section de $\tau_2$, $\tau_3$ ou $\tau_4$), $B_4=0$.\\
+\textbf{PIP} : pour $\tau_1$, une section par tâche moins prioritaire donne $2+2=4$, une par ressource $2+2=4$ : $B_1=4$.
+Pour $\tau_2$ : par tâche $2+3=5$, par ressource $2+3+2=7$ : $B_2=5$. Pour $\tau_3$ : $B_3=3$. $B_4=0$.
+
+\smallskip
+\textbf{Temps de réponse avec OCPP/ICPP} (équation~\ref{eq:rta}) :
+\begin{itemize}[nosep]
+  \item $R_1=2+2=4\leq10$ ;
+  \item $R_2$ : $3+3=6\to 6+\ceil{6/10}\cdot2=8\to8$. $R_2=8\leq15$ ;
+  \item $R_3$ : $8\to8+2+3=13\to8+\ceil{13/10}\cdot2+\ceil{13/15}\cdot3=15\to15$. $R_3=15\leq30$ ;
+  \item $R_4$ : $8\to8+2+3+5=18\to8+4+6+5=23\to8+6+6+5=25\to25$. $R_4=25\leq60$.
+\end{itemize}
+Avec PIP, $R_1=6$ et $R_2=10$ ; avec NPP, $R_1=5$. Le système reste ordonnançable dans les trois cas, mais
+OCPP/ICPP donnent les meilleures garanties à la tâche la plus prioritaire.
+\end{exemple}
+
+\section{Synthèse}
+
+\begin{table}[h]
+\centering
+\caption{Comparaison des protocoles d'accès aux ressources (monoprocesseur, priorités fixes).}
+\label{tab:protocoles}
+\small
+\begin{tabularx}{\linewidth}{@{}lXXXX@{}}
+\toprule
+ & NPP & PIP & OCPP (PCP d'Ingo) & ICPP \\
+\midrule
+Principe & section critique non préemptible & le bloqueur hérite de la priorité du bloqué & plafond système + héritage &
+priorité = plafond dès la prise \\
+Inversion bornée & oui & oui & oui & oui \\
+Nombre de blocages & 1 & plusieurs (chaîne) & 1 & 1 \\
+Interblocage & impossible & possible & impossible & impossible \\
+Bloque des tâches sans conflit & oui (toutes) & non & par évitement & oui, si leur priorité $\leq$ plafond \\
+Connaissance a priori & non & non & ressources de chaque tâche & ressources de chaque tâche \\
+Mise en œuvre & triviale & moyenne & complexe & simple \\
+Exemples & \texttt{taskLock} & VxWorks, FreeRTOS, Linux & recherche, Liu & POSIX \texttt{PRIO\_PROTECT}, Ada, OSEK \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{attention}[Pour le DS]
+Sur un chronogramme avec ressources, indiquez à chaque instant la \textbf{priorité courante} du job en cours (et, pour
+OCPP, le \textbf{plafond système}). Marquez clairement les instants de blocage et leur cause : direct, par héritage
+ou par évitement. Ce sont ces annotations qui rapportent les points.
+\end{attention}

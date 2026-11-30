@@ -1,0 +1,99 @@
+\chapter*{Avant-propos}
+\addcontentsline{toc}{chapter}{Avant-propos}
+\markboth{Avant-propos}{Avant-propos}
+
+\section*{Objectif de ces notes}
+
+Ces notes reprennent le contenu du cours \emph{Systèmes d'exploitation temps réel} (SysTRe) de Phelma 3A SEI :
+la partie « OS temps réel et Linux temps réel » de S.~Huet et la partie « ordonnancement temps réel » de
+S.~Mancini. Elles sont écrites pour un lecteur qui a déjà suivi les cours IL2206 \emph{Embedded Systems}
+et IL2212 \emph{Embedded Software} d'Ingo Sander à KTH, et dont le support de référence est le polycopié
+\emph{Embedded System Design} (version 1.6.0, janvier 2026), désigné dans la suite par « Ingo ».
+
+Les deux cours se recouvrent en partie mais ne regardent pas le problème du même côté :
+\begin{itemize}
+  \item IL2212 part \emph{du haut} : on modélise une application (modèles de calcul, SDF, Lustre, ForSyDe),
+        on prouve qu'elle respecte ses échéances, puis on \emph{génère} une implantation sur une plateforme
+        multiprocesseur. L'ordonnancement y est d'abord un outil d'analyse.
+  \item SysTRe part \emph{du bas} : comment un noyau temps réel est construit, ce qui se passe réellement
+        lors d'une interruption, d'un changement de contexte ou d'un accès à un sémaphore, et pourquoi un
+        système d'exploitation généraliste comme Linux ne tient pas spontanément les hypothèses de la théorie.
+\end{itemize}
+La question qui traverse tout le cours est donc : \emph{à quelles conditions les garanties de la théorie
+de l'ordonnancement restent-elles vraies une fois le système implanté ?}
+
+\section*{Comment lire ces notes}
+
+Chaque section porte une étiquette qui indique son statut par rapport à IL2206/IL2212 :
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\Vu & notion déjà traitée par Ingo ; la section est un rappel court avec la référence précise ;\\[3pt]
+\Appro & notion connue, mais SysTRe va plus loin (nouveaux cas, nouvelles formules, autre point de vue) ;\\[3pt]
+\Nouv & notion absente d'IL2206/IL2212 : c'est là que doit porter l'effort.
+\end{tabularx}
+\end{center}
+
+\noindent Trois types d'encadrés reviennent :
+
+\begin{rappel}{Ingo §x.y}
+Ce que dit le polycopié d'Ingo sur le sujet, et où le retrouver.
+\end{rappel}
+\begin{encadre}{Définition ou théorème (source)}
+Les énoncés à connaître, cités avec leur source comme le fait Ingo (Liu, Buttazzo, …).
+\end{encadre}
+\begin{attention}[Pour le DS]
+Les pièges classiques et ce qui tombe typiquement au devoir surveillé (1 h, documents autorisés).
+\end{attention}
+
+\section*{Notations}
+
+Les notations du cours de S.~Mancini suivent le livre de Liu (2000) ; celles d'Ingo suivent principalement
+Buttazzo (2011). Ces notes utilisent \textbf{les notations d'Ingo}. Le \cref{tab:notations} donne la
+correspondance, à garder sous les yeux en lisant les transparents de SysTRe ou un ancien sujet de DS.
+
+\begin{table}[h]
+\centering
+\caption{Correspondance des notations. Une tâche se note $\tau_i(T_i,C_i)$ chez Ingo et $T_i=(p_i;e_i)$ chez Mancini :
+même ordre (période, puis durée), symboles différents.}
+\label{tab:notations}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}P{3.6cm}ccL@{}}
+\toprule
+Grandeur & Ingo / Buttazzo & Mancini / Liu & Remarque \\
+\midrule
+Tâche $i$ & $\tau_i$ & $T_i$ & attention : chez Liu, $T_i$ est la tâche, pas la période \\
+Instance (job) $k$ & $\tau_{i,k}$ & $J_{i,k}$ & \\
+Période & $T_i$ & $p_i$ & \\
+Durée d'exécution (pire cas) & $C_i$ & $e_i$ & WCET \\
+Échéance relative & $D_i$ & $D_i$ & $D_i=T_i$ : « échéance sur requête » \\
+Phase (première activation) & $\Phi_i$ & $\varphi_i$ & \\
+Pire temps de réponse & $R_i$ & $W_i$ & \\
+Temps de blocage max & $B_i$ & $b_i$ ou $B_i$ & \\
+Utilisation & $u_i=C_i/T_i$ & $U_i=e_i/p_i$ & \\
+Priorité & $P_i$ & $P_i$ & sens dépendant de l'OS (voir ci-dessous) \\
+Notation abrégée & $\tau_i(T_i,C_i)$ & $T_i=(p_i;e_i)$ & $\Phi_i=0$ et $D_i=T_i$ \\
+Notation complète & $\tau_i(\Phi_i,T_i,C_i,D_i)$ & $(\varphi_i;p_i;e_i;D_i)$ & \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{attention}[Sens des priorités]
+\label{sec:prio-sens}
+Dans la théorie (Liu, Ingo) et sous \textbf{VxWorks} ou \textbf{µC/OS-II}, une \emph{petite} valeur numérique
+désigne une priorité \emph{haute} (VxWorks : 0 = la plus haute, 255 = la plus basse). Sous \textbf{FreeRTOS},
+\textbf{Linux} (SCHED\_FIFO, 1 à 99) et en \textbf{Ada}, c'est l'inverse : une grande valeur est plus prioritaire.
+Toujours vérifier la convention de l'énoncé avant de dessiner un chronogramme.
+\end{attention}
+
+\section*{Contenu}
+
+Les chapitres~1 et~2 posent le contexte (contraintes, architectures logicielles). Les chapitres~3 à~5 ouvrent le
+noyau temps réel : tâches, interruptions, temps, synchronisation, interblocage, mémoire. Le chapitre~6 traite de
+Linux et du temps réel, qui est la base du TP. Les chapitres~7 et~8 reprennent la théorie de l'ordonnancement et des
+protocoles d'accès aux ressources, en s'appuyant sur ce que vous connaissez d'IL2212 et en insistant sur les compléments
+(DM, LST, serveurs, OCPP/ICPP). Le chapitre~9 propose des exercices inédits dans l'esprit du DS, corrigés au chapitre~10.
+Les annexes rassemblent un formulaire et un aide-mémoire des API (VxWorks, POSIX, FreeRTOS).
+
+Tous les chronogrammes de ces notes ont été générés par un petit simulateur (fourni dans \texttt{scripts/sim.py}) :
+ils sont donc exacts au quantum près, et vous pouvez l'utiliser pour vérifier vos propres réponses.

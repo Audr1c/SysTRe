@@ -1,0 +1,150 @@
+% =====================================================================
+%  Préambule — Cours SysTRe (Phelma 3A SEI), mise en forme inspirée des
+%  notes « Embedded System Design » d'Ingo Sander (KTH)
+%  Compilation : lualatex (ou xelatex) — polyglossia
+% =====================================================================
+\usepackage{fontspec}
+\usepackage{polyglossia}
+\setdefaultlanguage{french}
+\setotherlanguage{english}
+\usepackage{unicode-math}
+\setmainfont{Latin Modern Roman}
+\setsansfont{Latin Modern Sans}
+\setmonofont{Latin Modern Mono}[Scale=0.95]
+
+\usepackage[a4paper,top=2.6cm,bottom=2.6cm,inner=2.6cm,outer=2.6cm,headheight=14pt]{geometry}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,array,multirow}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\usepackage{enumitem}
+\setlist{itemsep=2pt,topsep=4pt}
+\usepackage{amsmath,amsthm,mathtools}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,patterns,calc,fit,backgrounds,shapes.geometric,shapes.misc,decorations.pathreplacing,shapes.multipart}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\usepackage{caption}
+\captionsetup{labelsep=colon,font=small,labelfont=bf,width=0.92\linewidth}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage[hidelinks,bookmarksnumbered]{hyperref}
+\usepackage{cleveref}
+\crefname{figure}{figure}{figures}
+\crefname{table}{tableau}{tableaux}
+\crefname{section}{section}{sections}
+\crefname{chapter}{chapitre}{chapitres}
+\crefname{equation}{équation}{équations}
+
+% ---------------------------------------------------------------- couleurs
+\definecolor{kth}{HTML}{1954A6}        % bleu KTH : rappels IL2212
+\definecolor{phelma}{HTML}{B5121B}     % rouge : pièges / DS
+\definecolor{nouv}{HTML}{2E8B57}       % vert : nouveau
+\definecolor{appro}{HTML}{D98C00}      % orange : approfondi
+\definecolor{vu}{HTML}{7A7A7A}         % gris : déjà vu
+\definecolor{boxgray}{HTML}{F3F3F3}
+% tâches (remplissages clairs, contours foncés automatiques)
+\definecolor{tA}{HTML}{9CC3EC}
+\definecolor{tB}{HTML}{F7B77A}
+\definecolor{tC}{HTML}{A6D9A0}
+\definecolor{tD}{HTML}{C9B3E3}
+\definecolor{tE}{HTML}{F2A3A3}
+\definecolor{tF}{HTML}{D9C7A3}
+\definecolor{srv}{HTML}{B8E0E0}
+\definecolor{bad}{HTML}{C0392B}
+\definecolor{axis}{HTML}{555555}
+\definecolor{note}{HTML}{1F3F8F}
+\definecolor{kern}{HTML}{E8E1F5}
+\definecolor{hw}{HTML}{E2E2E2}
+\definecolor{app}{HTML}{DDEEFF}
+
+% ---------------------------------------------------------------- styles TikZ
+\tikzset{
+  rel/.style={-{Stealth[length=4pt]},semithick,black},
+  dl/.style={-{Stealth[length=4pt]},semithick,bad},
+  miss/.style={cross out,draw=bad,very thick,minimum size=6pt,inner sep=0pt},
+  axis/.style={draw=axis},
+  blk/.style={draw=black!70,rounded corners=2pt,thick,align=center,minimum height=8mm},
+  arr/.style={-{Stealth[length=5pt]},thick},
+  darr/.style={{Stealth[length=5pt]}-{Stealth[length=5pt]},thick},
+  lbl/.style={font=\footnotesize,align=center},
+}
+
+% ---------------------------------------------------------------- encadrés
+\tcbset{enhanced,breakable,fonttitle=\bfseries\small,boxrule=0.6pt,arc=1pt,
+        left=6pt,right=6pt,top=4pt,bottom=4pt,before skip=8pt,after skip=8pt}
+% Encadré « théorème / définition » à la manière des notes d'Ingo
+\newtcolorbox{encadre}[1]{colback=boxgray,colframe=black!65,title={#1},
+  coltitle=black,colbacktitle=black!10,attach boxed title to top left={xshift=6pt,yshift=-2mm},
+  boxed title style={boxrule=0.6pt,arc=1pt}}
+% Rappel du cours d'Ingo
+\newtcolorbox{rappel}[1]{colback=kth!4,colframe=kth,leftrule=3pt,rightrule=0pt,toprule=0pt,bottomrule=0pt,
+  arc=0pt,title={\raisebox{-0.5pt}{\scriptsize\sffamily KTH}\enspace Rappel IL2206/IL2212 — #1},coltitle=kth,colbacktitle=kth!4,
+  fonttitle=\bfseries\small\sffamily}
+% Piège / à retenir pour le DS
+\newtcolorbox{attention}[1][Piège classique]{colback=phelma!4,colframe=phelma,leftrule=3pt,rightrule=0pt,toprule=0pt,bottomrule=0pt,
+  arc=0pt,title={#1},coltitle=phelma,colbacktitle=phelma!4,fonttitle=\bfseries\small\sffamily}
+% Exemple
+\newtcolorbox{exemple}[1]{colback=white,colframe=black!40,title={Exemple — #1},coltitle=black,
+  colbacktitle=black!6,fonttitle=\bfseries\small\sffamily}
+
+% étiquettes de statut par rapport à IL2212
+\newcommand{\etiq}[2]{\tikz[baseline=(x.base)]\node(x)[fill=#1,text=white,rounded corners=1.5pt,inner sep=1.6pt,font=\sffamily\tiny\bfseries]{#2};}
+\DeclareRobustCommand{\Nouv}{\etiq{nouv}{NOUVEAU}}
+\DeclareRobustCommand{\Appro}{\etiq{appro}{APPROFONDI}}
+\DeclareRobustCommand{\Vu}{\etiq{vu}{DÉJÀ VU}}
+\pdfstringdefDisableCommands{\def\Nouv{}\def\Appro{}\def\Vu{}\def\enspace{ }}
+% renvoi compact vers les notes d'Ingo
+\newcommand{\ingo}[1]{{\color{kth}\sffamily\small[Ingo~#1]}}
+
+% ---------------------------------------------------------------- code
+\lstdefinestyle{c}{language=C,basicstyle=\ttfamily\footnotesize,keywordstyle=\color{kth}\bfseries,
+  commentstyle=\color{black!55}\itshape,stringstyle=\color{nouv!80!black},numbers=left,numberstyle=\tiny\color{black!50},
+  numbersep=6pt,frame=single,rulecolor=\color{black!25},backgroundcolor=\color{black!2},xleftmargin=16pt,
+  framexleftmargin=14pt,columns=fullflexible,keepspaces=true,showstringspaces=false,breaklines=true,breakatwhitespace=false,
+  morekeywords={SEM_ID,STATUS,TASK_ID,uint32_t,int64_t,pthread_t,pthread_mutex_t,size_t,TickType_t,BaseType_t},
+  literate={é}{{\'e}}1 {è}{{\`e}}1 {à}{{\`a}}1 {ê}{{\^e}}1 {ç}{{\c c}}1 {ô}{{\^o}}1 {î}{{\^i}}1 {ù}{{\`u}}1}
+\lstset{style=c}
+\lstdefinestyle{sh}{language=bash,basicstyle=\ttfamily\footnotesize,frame=single,rulecolor=\color{black!25},
+  backgroundcolor=\color{black!2},columns=fullflexible,numbers=none,keywordstyle=\color{kth},breaklines=true}
+
+% ---------------------------------------------------------------- titres et en-têtes (style Ingo)
+\titleformat{\chapter}[hang]{\normalfont\huge\bfseries\raggedright}{\thechapter.}{0.6em}{}
+\titlespacing*{\chapter}{0pt}{0pt}{24pt}
+\titleformat{\section}{\normalfont\Large\bfseries}{\thesection.}{0.6em}{}
+\titleformat{\subsection}{\normalfont\large\bfseries}{\thesubsection.}{0.6em}{}
+\titleformat{\subsubsection}[runin]{\normalfont\normalsize\bfseries}{}{0pt}{}[.]
+\renewcommand{\thefigure}{\thechapter.\arabic{figure}}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\chaptermark}[1]{\markboth{\thechapter.\ #1}{}}
+\renewcommand{\sectionmark}[1]{\markright{\thesection.\ #1}}
+\fancyhead[LE]{\small\leftmark}
+\fancyhead[RO]{\small\rightmark}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0pt}
+\fancypagestyle{plain}{\fancyhf{}\fancyfoot[C]{\small\thepage}}
+
+\setlength{\parindent}{1.2em}
+\setlength{\parskip}{2pt}
+
+% coupure autorisée après les soulignés (noms d'API longs)
+
+\DeclareRobustCommand{\_}{\textunderscore\allowbreak}
+
+% ---------------------------------------------------------------- maths
+\newcommand{\ceil}[1]{\left\lceil #1 \right\rceil}
+\newcommand{\U}{U}
+\newcommand{\Urm}{U_{\mathrm{RM}}}
+\DeclareMathOperator{\ppcm}{ppcm}
+\newcommand{\tache}[1]{\tau_{#1}}
+
+% exercices
+\newcounter{exo}
+\newcommand{\exo}[2]{\refstepcounter{exo}\label{exo:#2}\section*{Exercice~\theexo\ — #1}\addcontentsline{toc}{section}{Exercice~\theexo\ — #1}}
+\newcommand{\corr}[2]{\section*{Corrigé de l'exercice~\ref{exo:#2} — #1}\addcontentsline{toc}{section}{Corrigé~\ref{exo:#2} — #1}}
+\newcommand{\pts}[1]{\hfill{\small\sffamily(#1)}}

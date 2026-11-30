@@ -1,0 +1,385 @@
+\chapter{Le noyau temps réel}
+\label{ch:noyau}
+
+Ce chapitre ouvre la « boîte noire » RTOS. Les exemples sont tirés de µC/OS-II (Labrosse) et de VxWorks, les deux
+noyaux utilisés dans les transparents ; l'annexe~\ref{ch:api} donne les équivalents FreeRTOS et POSIX.
+
+\section{Rôle d'un RTOS\enspace\Vu}
+
+Un RTOS :
+\begin{itemize}
+  \item \textbf{centralise les événements} du système : entrées/sorties, interruptions, écoulement du temps ;
+  \item \textbf{choisit la tâche à exécuter} (ordonnancement) ;
+  \item offre des \textbf{services} pour protéger les ressources partagées, synchroniser et faire communiquer les
+        tâches, gérer la mémoire et le temps.
+\end{itemize}
+Ce qui le distingue d'un OS quelconque est que tous ces services ont un \textbf{comportement temporel
+prévisible} (borné et connu), condition nécessaire pour appliquer la théorie des chapitres~\ref{ch:ordo}
+et~\ref{ch:ressources}.
+
+\section{Tâches et multitâche\enspace\Vu}
+
+\begin{rappel}{§3.2, figures 3.4 et 3.5}
+Une tâche (\emph{task}, \emph{thread}) est une unité d'exécution autonome qui « croit avoir le processeur pour
+elle seule ». Elle possède sa propre \textbf{pile} et est décrite par un \textbf{TCB} (\emph{Task Control Block})
+qui contient son identifiant, sa priorité, son état et le pointeur de pile sauvegardé. Le \emph{multitâche}
+partage le processeur entre plusieurs tâches.
+\end{rappel}
+
+Le cours de SysTRe ajoute deux définitions :
+\begin{itemize}
+  \item \textbf{priorité statique} : la priorité d'une tâche ne change pas à l'exécution (RM, DM) ;
+  \item \textbf{priorité dynamique} : elle peut changer à l'exécution, soit par l'algorithme (EDF, LST), soit
+        par un protocole d'accès aux ressources (héritage de priorité, \cref{ch:ressources}).
+\end{itemize}
+Le multitâche apporte trois bénéfices : une meilleure \emph{utilisation} du processeur (une tâche bloquée sur
+une E/S laisse la place), une \emph{conception modulaire} et une \emph{réactivité} qui dépend de l'ordonnancement.
+
+\section{États d'une tâche\enspace\Appro}
+
+Ingo présente un diagramme à cinq états (\emph{New, Ready, Running, Waiting, Completed}). µC/OS-II en utilise
+cinq également, mais pas les mêmes : il n'y a pas d'état « terminé » (une tâche supprimée redevient
+\textsc{dormant}) et l'état \textsc{isr} matérialise le fait qu'une interruption est en cours de traitement.
+La \cref{fig:etats} donne pour chaque transition l'appel système qui la provoque.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize,
+  st/.style={draw,thick,rounded corners=8pt,minimum width=24mm,minimum height=9mm,font=\small\bfseries},
+  lab/.style={font=\scriptsize\ttfamily,align=center,inner sep=2pt}]
+\node[st,fill=hw]      (dor)  at (0,0)    {DORMANT};
+\node[st,fill=tC!60]   (rdy)  at (5,0)    {READY};
+\node[st,fill=tA!70]   (run)  at (11,0)   {RUNNING};
+\node[st,fill=tB!60]   (wait) at (8,3.6)  {WAITING};
+\node[st,fill=tD!60]   (isr)  at (11,-3.4){ISR};
+\draw[arr] (dor) -- node[lab,above] {OSTaskCreate()} (rdy);
+\draw[arr] (rdy.10) -- node[lab,above] {OSStart()\\OSIntExit()\\OS\_TASK\_SW()} (run.170);
+\draw[arr] (run.190) -- node[lab,below] {préemption} (rdy.350);
+\draw[arr] (run.north) |- node[lab,pos=0.25,right] {OSSemPend()\\OSQPend()\\OSTimeDly()\\OSTaskSuspend()} (wait.east);
+\draw[arr] (wait.west) -| node[lab,pos=0.75,left] {OSSemPost()\\OSQPost()\\OSTimeTick()\\OSTaskResume()} (rdy.north);
+\draw[arr] (run.290) -- node[lab,right] {interruption} (isr.70);
+\draw[arr] (isr.110) -- node[lab,left] {OSIntExit()} (run.250);
+\draw[arr,bad] (rdy.south) -- ++(0,-1.4) -| node[lab,pos=0.25,below,text=bad] {OSTaskDel()} (dor.south);
+\draw[arr,bad] (wait.north) -- ++(0,0.6) -| node[lab,pos=0.25,above,text=bad] {OSTaskDel()} (dor.north);
+\draw[arr,bad] (run.south) ++(-0.6,0) -- ++(0,-2.35) -| node[lab,pos=0.2,below,text=bad] {OSTaskDel()} ([xshift=-6mm]dor.south);
+\end{tikzpicture}
+\caption{États d'une tâche sous µC/OS-II et appels système qui provoquent chaque transition (d'après Labrosse,
+figure 2-3). Une seule tâche est \textsc{running} à la fois ; l'ordonnanceur est invoqué à chaque fois qu'une
+tâche entre dans l'état \textsc{ready}.}
+\label{fig:etats}
+\end{figure}
+
+\section{Ordonnanceur et changement de contexte\enspace\Vu}
+
+L'\textbf{ordonnanceur} est la partie du noyau qui décide quelle tâche exécuter ; la \textbf{politique
+d'ordonnancement} est la règle qui régit ce choix (en général : la tâche prête de plus haute priorité). Le
+\textbf{changement de contexte} est l'opération par laquelle le noyau remplace la tâche en cours par une autre.
+
+\begin{encadre}{Que faut-il sauvegarder lors d'un changement de contexte ?}
+Tout ce qui définit l'état d'exécution de la tâche sortante : les \textbf{registres généraux}, le
+\textbf{compteur ordinal} (PC), le \textbf{registre d'état} (indicateurs, niveau de masquage des
+interruptions) et le \textbf{pointeur de pile} (SP). En pratique, les registres sont empilés sur la pile
+\emph{de la tâche sortante} et seul le SP est rangé dans son TCB ; on restaure ensuite le SP de la tâche entrante
+depuis son TCB et l'on dépile ses registres. Sur un processeur avec FPU, les registres flottants s'ajoutent
+(certains noyaux ne les sauvegardent que pour les tâches qui les utilisent).
+\end{encadre}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize,x=1cm,y=1cm,
+  num/.style={circle,draw,fill=white,inner sep=1pt,font=\scriptsize\bfseries}]
+% CPU
+\draw[fill=kern,thick] (5.3,0.2) rectangle (9.7,2.6);
+\node[font=\bfseries] at (7.5,2.85) {CPU};
+\draw[fill=white] (5.6,1.45) rectangle (9.4,2.25) node[pos=.5,font=\scriptsize\ttfamily] {R0 \dots{} Rn, PC, SR};
+\draw[fill=white] (6.8,0.45) rectangle (8.2,1.15) node[pos=.5,font=\scriptsize\ttfamily] {SP};
+% tâche 1
+\node[font=\bfseries] at (1.5,3.6) {tâche 1 (sortante)};
+\draw[fill=tA!40] (0.5,2.3) rectangle (2.5,3.2) node[pos=.5,align=center,font=\scriptsize] {TCB$_1$ (SP)};
+\draw[fill=white] (0.5,-0.6) rectangle (2.5,1.9); \node[font=\scriptsize] at (1.5,1.65) {pile 1};
+\draw[fill=tA] (0.5,-0.6) rectangle (2.5,0.6) node[pos=.5,align=center,font=\scriptsize] {contexte\\de la tâche 1};
+% tâche 2
+\node[font=\bfseries] at (13.5,3.6) {tâche 2 (entrante)};
+\draw[fill=tB!40] (12.5,2.3) rectangle (14.5,3.2) node[pos=.5,align=center,font=\scriptsize] {TCB$_2$ (SP)};
+\draw[fill=white] (12.5,-0.6) rectangle (14.5,1.9); \node[font=\scriptsize] at (13.5,1.65) {pile 2};
+\draw[fill=tB] (12.5,-0.6) rectangle (14.5,0.6) node[pos=.5,align=center,font=\scriptsize] {contexte\\de la tâche 2};
+% flèches
+\draw[arr,kth] (5.6,1.85) -- node[num,pos=0.5] {1} (2.5,0.25);
+\draw[arr,kth] (6.8,0.8) -- node[num,pos=0.45] {2} (2.5,2.75);
+\draw[arr,nouv!70!black] (12.5,2.75) -- node[num,pos=0.55] {3} (8.2,0.8);
+\draw[arr,nouv!70!black] (12.5,0.25) -- node[num,pos=0.5] {4} (9.4,1.85);
+\end{tikzpicture}
+\caption{Changement de contexte. \textcircled{\scriptsize 1} les registres de la tâche sortante sont empilés sur
+\emph{sa} pile ; \textcircled{\scriptsize 2} son pointeur de pile est rangé dans son TCB ; \textcircled{\scriptsize 3} le
+pointeur de pile de la tâche entrante est rechargé depuis son TCB ; \textcircled{\scriptsize 4} ses registres sont
+dépilés, PC compris : elle reprend là où elle s'était arrêtée. Cette opération est un surcoût pur \ingo{fig.~3.5}.}
+\label{fig:contexte}
+\end{figure}
+
+\section{Noyau préemptif et non préemptif\enspace\Vu}
+
+La \textbf{préemptivité} définit à quelle condition une tâche prête de plus haute priorité peut obtenir le
+processeur (\cref{fig:preempt}).
+\begin{itemize}
+  \item \textbf{Noyau non préemptif} (coopératif) : la tâche en cours garde le processeur jusqu'à ce qu'elle
+        le rende explicitement (blocage, attente, \texttt{yield}). Une interruption peut rendre prête une
+        tâche plus prioritaire, mais l'ISR revient \emph{à la tâche interrompue}. Avantages : peu de
+        problèmes de partage (on peut utiliser des fonctions non réentrantes entre deux points de
+        rendu), latence d'interruption faible. Inconvénient majeur : le temps de réponse d'une tâche
+        prioritaire dépend de la plus longue section de code des tâches moins prioritaires.
+  \item \textbf{Noyau préemptif} : dès qu'une tâche plus prioritaire devient prête, elle obtient le processeur ;
+        à la sortie d'une ISR, le noyau appelle l'ordonnanceur. Le temps de réponse d'une tâche haute devient
+        déterministe et calculable (\cref{ch:ordo}) ; en contrepartie, les ressources partagées doivent être
+        protégées et les fonctions partagées doivent être réentrantes.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.62cm,y=0.75cm,font=\footnotesize]
+\foreach \yy/\titre/\pre in {0/{(a) noyau non préemptif}/0,-5.4/{(b) noyau préemptif}/1}{
+\begin{scope}[yshift=\yy cm*0.75]
+  \node[anchor=west,font=\small\bfseries] at (-3.2,2.6) {\titre};
+  \node[anchor=east] at (-0.2,1.25) {tâche H (haute)};
+  \node[anchor=east] at (-0.2,0.25) {tâche B (basse)};
+  \node[anchor=east] at (-0.2,-0.75) {ISR};
+  \foreach \yl in {1,0,-1} \draw[axis,->] (0,\yl) -- (20,\yl);
+  \draw[fill=tD] (4,-1) rectangle (5,-0.5);
+  \draw[rel] (4,-1.55) node[below,font=\scriptsize] {IT} -- (4,-1);
+  \ifnum\pre=0
+    \draw[fill=tB] (0,0) rectangle (4,0.5); \draw[fill=tB] (5,0) rectangle (10,0.5);
+    \draw[fill=tA] (10,1) rectangle (14,1.5);
+    \draw[fill=tB] (14,0) rectangle (16,0.5);
+    \draw[dashed,bad,thick] (5,1.25) -- (10,1.25); \node[above,bad,font=\scriptsize] at (7.5,1.3) {H prête mais attend};
+    \node[font=\scriptsize,anchor=north] at (10,-0.05) {B rend la main};
+  \else
+    \draw[fill=tB] (0,0) rectangle (4,0.5);
+    \draw[fill=tA] (5,1) rectangle (9,1.5);
+    \draw[fill=tB] (9,0) rectangle (16,0.5);
+    \node[font=\scriptsize,anchor=west] at (9.2,1.3) {H démarre dès la fin de l'ISR};
+  \fi
+\end{scope}}
+\end{tikzpicture}
+\caption{Une interruption rend prête la tâche H, plus prioritaire que la tâche B en cours. En non préemptif (a),
+H attend que B rende la main ; en préemptif (b), l'ordonnanceur est appelé à la sortie de l'ISR et H démarre
+immédiatement.}
+\label{fig:preempt}
+\end{figure}
+
+\section{Fonctions réentrantes\enspace\Vu}
+
+\begin{rappel}{§3.2, listings 3.1 et 3.2}
+Une fonction est \emph{réentrante} si plusieurs invocations peuvent s'exécuter en même temps sans
+interférer : elle peut être préemptée puis rappelée par une autre tâche avant d'avoir fini. L'exemple
+canonique est \texttt{swap()} qui utilise une variable \emph{globale} \texttt{Temp} (non réentrante) au lieu
+d'une variable \emph{locale} sur la pile (réentrante). Le cours de SysTRe utilise exactement le même exemple
+(tiré de µC/OS-II).
+\end{rappel}
+
+Le piège se cache souvent dans la bibliothèque standard. \texttt{strtok()} mémorise sa position dans une
+variable statique interne : deux tâches qui découpent chacune leur chaîne se mélangent mutuellement. La
+version \texttt{strtok\_r()} fait porter cet état par l'appelant et est sûre en multitâche :
+
+\begin{lstlisting}
+char *strtok  (char *s, const char *delim);                  /* etat statique : NON reentrante */
+char *strtok_r(char *s, const char *delim, char **saveptr);  /* etat fourni   : reentrante     */
+\end{lstlisting}
+
+\noindent Les fonctions suffixées \texttt{\_r} de POSIX (\texttt{rand\_r}, \texttt{localtime\_r}, …) suivent le
+même principe. Une fonction qui utilise des variables globales ou statiques, ou qui appelle une fonction non
+réentrante, n'est pas réentrante ; une fonction qui n'utilise que ses paramètres et des variables locales l'est.
+
+\section{Interruptions\enspace\Appro}
+
+Une \textbf{interruption} est un événement \emph{asynchrone} qui suspend le déroulement du programme en cours
+pour exécuter une \textbf{routine d'interruption} (ISR, \emph{Interrupt Service Routine}) \ingo{§2.3.2}. Les
+interruptions peuvent être masquées (désactivées) puis démasquées, sauf l'interruption non masquable (NMI).
+Selon les processeurs, l'ISR s'exécute sur la pile de la tâche interrompue ou sur une pile dédiée.
+
+\paragraph{Imbrication.} La plupart des processeurs autorisent l'imbrication : pendant le traitement d'une
+interruption, une interruption \emph{plus prioritaire} peut être reconnue et servie (\cref{fig:imbrique}).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.6cm,y=0.75cm,font=\footnotesize]
+\foreach \yl/\n in {3/ISR \#3,2/ISR \#2,1/ISR \#1,0/tâche}{\node[anchor=east] at (-0.2,\yl+0.25) {\n}; \draw[->,axis] (0,\yl) -- (20,\yl);}
+\draw[fill=tB] (0,0) rectangle (3,0.5); \draw[fill=tB] (17,0) rectangle (19.5,0.5);
+\draw[fill=tD!70] (3,1) rectangle (5,1.5); \draw[fill=tD!70] (14,1) rectangle (17,1.5);
+\draw[fill=tD!50] (5,2) rectangle (7,2.5); \draw[fill=tD!50] (10,2) rectangle (14,2.5);
+\draw[fill=tD] (7,3) rectangle (10,3.5);
+\draw[rel] (3,-0.5) node[below] {IT 1} -- (3,0);
+\draw[rel] (5,-0.5) node[below] {IT 2} -- (5,0);
+\draw[rel] (7,-0.5) node[below] {IT 3} -- (7,0);
+\end{tikzpicture}
+\caption{Interruptions imbriquées : chaque interruption plus prioritaire suspend l'ISR en cours ; les ISR se
+terminent dans l'ordre inverse (d'après Labrosse, figure 2-18).}
+\label{fig:imbrique}
+\end{figure}
+
+\begin{encadre}{Règles d'écriture d'une ISR}
+\begin{enumerate}[nosep]
+  \item Être \textbf{la plus concise possible} : lire l'état du périphérique, écrire un mot de contrôle,
+        acquitter l'interruption, puis \textbf{signaler un événement à une tâche} qui fera le traitement long.
+  \item \textbf{Ne jamais se bloquer} : une ISR n'est pas une tâche, elle n'a pas d'état \textsc{waiting}. Elle
+        peut \emph{poster} un sémaphore ou un message (\texttt{semGive}, \texttt{msgQSend} avec
+        \texttt{NO\_WAIT}, \texttt{xSemaphoreGiveFromISR}), jamais en \emph{attendre} un.
+  \item Échanger les données avec les tâches par une \emph{variable partagée} (protégée par masquage des
+        interruptions côté tâche) ou par \emph{message} (file de messages remplie par l'ISR).
+\end{enumerate}
+\end{encadre}
+
+Linux pousse cette logique jusqu'à séparer formellement la partie urgente (\emph{top half}) de la partie
+différée (\emph{bottom half}) d'un gestionnaire d'interruption (\cref{sec:tophalf}).
+
+\section{Temps caractéristiques d'une interruption\enspace\Nouv}
+\label{sec:temps-it}
+
+Trois durées caractérisent la réactivité d'un noyau. Elles sont citées dans toutes les documentations de RTOS
+et constituent une question de cours classique.
+
+\begin{encadre}{Latence, réponse et retour d'interruption (Labrosse)}
+\begin{description}[nosep,leftmargin=0pt]
+  \item[Latence d'interruption] (\emph{interrupt latency}) : durée maximale pendant laquelle les interruptions
+        sont masquées (par le noyau ou l'application) + temps pour commencer à exécuter la première
+        instruction de l'ISR.
+  \item[Temps de réponse à l'interruption] (\emph{interrupt response}) : latence + temps de sauvegarde du
+        contexte du CPU + temps d'exécution de la fonction d'entrée en ISR du noyau (\texttt{OSIntEnter()}).
+        C'est l'instant où le code utile de l'ISR commence.
+  \item[Temps de retour d'interruption] (\emph{interrupt recovery}) : temps pour décider quelle tâche exécuter
+        (ordonnancement, \texttt{OSIntExit()}) + restauration du contexte de la tâche choisie + exécution de
+        l'instruction de retour d'interruption.
+\end{description}
+\end{encadre}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\scriptsize,scale=0.92,transform shape]
+\def\seg#1#2#3#4{\draw[fill=#3] (#1,0) rectangle (#2,0.7); \node[align=center] at ({(#1+#2)/2},0.35) {#4};}
+\node[anchor=west,font=\small\bfseries] at (-0.2,2.55) {(a) noyau préemptif};
+\seg{0}{1}{tB}{tâche\\B}
+\seg{1}{2.6}{tE!60}{IT\\masquées}
+\seg{2.6}{3.7}{hw}{sauv.\\ctx}
+\seg{3.7}{4.8}{kern}{entrée\\noyau}
+\seg{4.8}{7.4}{tD!70}{code utile\\de l'ISR}
+\seg{7.4}{9.3}{kern}{sortie noyau\\(ordonnanceur)}
+\seg{9.3}{10.4}{hw}{rest.\\ctx}
+\seg{10.4}{11.6}{tA}{tâche\\A}
+\draw[rel] (1,-0.45) node[below] {requête d'IT} -- (1,0);
+\draw[decorate,decoration={brace,amplitude=4pt}] (1,0.85) -- (2.6,0.85) node[midway,above=4pt] {latence};
+\draw[decorate,decoration={brace,amplitude=4pt}] (1,1.6) -- (4.8,1.6) node[midway,above=4pt] {réponse};
+\draw[decorate,decoration={brace,mirror,amplitude=4pt}] (7.4,-0.12) -- (10.4,-0.12) node[midway,below=4pt] {retour (\emph{recovery})};
+\node[align=left,anchor=west] at (11.8,0.35) {A, plus prioritaire\\que B, a été rendue\\prête par l'ISR};
+\begin{scope}[yshift=-4.3cm]
+\node[anchor=west,font=\small\bfseries] at (-0.2,2.55) {(b) noyau non préemptif};
+\seg{0}{1}{tB}{tâche\\B}
+\seg{1}{2.6}{tE!60}{IT\\masquées}
+\seg{2.6}{3.7}{hw}{sauv.\\ctx}
+\seg{3.7}{6.3}{tD!70}{code utile\\de l'ISR}
+\seg{6.3}{7.4}{hw}{rest.\\ctx}
+\seg{7.4}{8.6}{tB}{tâche\\B}
+\draw[rel] (1,-0.45) node[below] {requête d'IT} -- (1,0);
+\draw[decorate,decoration={brace,amplitude=4pt}] (1,0.85) -- (2.6,0.85) node[midway,above=4pt] {latence};
+\draw[decorate,decoration={brace,amplitude=4pt}] (1,1.6) -- (3.7,1.6) node[midway,above=4pt] {réponse};
+\draw[decorate,decoration={brace,mirror,amplitude=4pt}] (6.3,-0.12) -- (7.4,-0.12) node[midway,below=4pt] {retour};
+\node[align=left,anchor=west] at (8.8,0.35) {retour toujours à la tâche interrompue :\\pas d'appel à l'ordonnanceur ;\\A attendra que B rende la main};
+\end{scope}
+\end{tikzpicture}
+\caption{Temps liés aux interruptions (d'après Labrosse, figures 2-20 et 2-21). En préemptif, la sortie d'ISR passe
+par l'ordonnanceur et peut revenir à une autre tâche ; en non préemptif, réponse et retour sont plus courts.}
+\label{fig:temps-it}
+\end{figure}
+
+\begin{exemple}{budget de réactivité}
+Un noyau préemptif masque les interruptions au plus 12~µs dans ses sections critiques ; le processeur met
+0,5~µs pour brancher sur le vecteur ; la sauvegarde du contexte et \texttt{OSIntEnter()} coûtent 3~µs ; la
+sortie (\texttt{OSIntExit()}, ordonnancement) et la restauration coûtent 4~µs. Alors
+\begin{itemize}[nosep]
+  \item latence $= 12 + 0{,}5 = 12{,}5$~µs ;
+  \item réponse $= 12{,}5 + 3 = 15{,}5$~µs : le code utile de l'ISR commence au plus 15,5~µs après l'événement ;
+  \item si l'ISR dure 6~µs et réveille une tâche plus prioritaire, celle-ci démarre au plus
+        $15{,}5 + 6 + 4 = 25{,}5$~µs après l'événement.
+\end{itemize}
+Le terme dominant est le masquage des interruptions : c'est pourquoi les noyaux temps réel minimisent leurs
+sections critiques, et pourquoi la « latence d'interruption » est le premier critère de choix d'un RTOS
+(\cref{sec:choix}).
+\end{exemple}
+
+\section{Gestion du temps : le tick d'horloge\enspace\Appro}
+\label{sec:tick}
+
+Le \textbf{tick} est une interruption périodique, issue d'un timer matériel \ingo{§2.5.3}, qui fait entrer
+le noyau à intervalle régulier. À chaque tick, le noyau met à jour l'heure système, décrémente les
+délais des tâches endormies (\texttt{OSTimeDly}, \texttt{taskDelay}, \texttt{vTaskDelay}), gère les
+\emph{timeouts} des attentes et les timers logiciels \ingo{§3.2.4}, et, en tourniquet, découpe les quanta de
+temps. Tous ces services ont donc une \textbf{résolution d'un tick}.
+
+\paragraph{Choix de la période du tick.} C'est un compromis : un tick court améliore la résolution temporelle,
+mais chaque tick coûte une ISR et un passage dans l'ordonnanceur, donc un surcoût proportionnel à sa fréquence.
+Les valeurs usuelles vont de 1 à quelques dizaines de millisecondes (100~Hz à 1~kHz pour FreeRTOS ou Linux).
+Certains noyaux récents sont \emph{tickless} : ils programment le timer pour la prochaine échéance utile
+seulement (économie d'énergie).
+
+\subsection{La gigue d'horloge\enspace\Nouv}
+
+Demander un délai de $n$ ticks ne garantit \emph{pas} une attente de $n \times T_{\mathrm{tick}}$ : l'appel
+peut arriver n'importe où entre deux ticks, et la tâche ne reprend la main que lorsque les ISR et les tâches plus
+prioritaires lui laissent le processeur. La \cref{fig:gigue} illustre les trois cas de Labrosse pour un délai
+d'un tick de 20~ms.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.185cm,y=0.62cm,font=\scriptsize]
+\foreach \yy/\cas/\hp/\ta/\tb/\tc/\lab in {
+  0/{Cas 1 : charge variable}/{0/6,20/24,40/50,60/63}/{6}/{24}/{50}/{t_1 = 18~\mathrm{ms},\quad t_2 = 26~\mathrm{ms}},
+  -3.9/{Cas 2 : appel juste avant un tick}/{0/3,20/23,40/43,60/63}/{18}/{23}/{43}/{t_1 = 5~\mathrm{ms},\quad t_2 = 20~\mathrm{ms}},
+  -7.8/{Cas 3 : charge supérieure à un tick}/{0/3,20/45,60/63}/{3}/{45}/{63}/{t_1 = 42~\mathrm{ms},\quad t_2 = 18~\mathrm{ms}}}{
+\begin{scope}[yshift=\yy cm*0.62]
+  \node[anchor=west,font=\footnotesize\bfseries] at (0,2.4) {\cas};
+  \node[anchor=east,note,font=\footnotesize] at (68,2.4) {$\lab$};
+  \node[anchor=east] at (-0.5,1.25) {ISR tick + tâches prio.};
+  \node[anchor=east] at (-0.5,0.25) {tâche retardée};
+  \draw[->,axis] (0,1) -- (68,1); \draw[->,axis] (0,0) -- (68,0) node[right] {$t$};
+  \foreach \s/\e in \hp \draw[fill=tB] (\s,1) rectangle (\e,1.5);
+  \foreach \t in {0,20,40,60} \draw[rel] (\t,1) -- (\t,1.9);
+  \foreach \t in {\ta,\tb,\tc} {\draw[fill=tA] (\t,0) rectangle (\t+2,0.5); \draw[arr,bad] (\t+2,0.55) -- ++(0,0.35);}
+\end{scope}}
+\end{tikzpicture}
+\caption{Gigue d'horloge pour un délai d'un tick (période 20~ms ; d'après Labrosse, figures 2-24 à 2-26). Les petites
+flèches rouges marquent l'appel \texttt{delay(1)} ; $t_1, t_2$ sont les intervalles entre deux exécutions. Le
+délai réel varie de presque 0 (cas 2) à presque 2 ticks (cas 3).}
+\label{fig:gigue}
+\end{figure}
+
+\begin{encadre}{Règle pratique}
+Un appel \texttt{delay(n)} attend entre $(n-1)$ et $n$ périodes de tick \emph{avant} de rendre la tâche prête,
+puis la tâche attend encore que les tâches plus prioritaires et les ISR lui laissent le processeur. Pour attendre
+\emph{au moins} $n$ ticks, il faut demander $n+1$ ticks. Si la charge des tâches plus prioritaires dépasse un tick
+(cas 3), le réveil peut glisser d'un tick entier : l'échéance est manquée.
+\end{encadre}
+
+\subsection{Implanter une tâche périodique sans dérive}
+
+Une tâche périodique écrite avec un délai \emph{relatif} accumule une dérive : la période réelle vaut
+$T + $ (durée du calcul) + (gigue). Il faut un réveil \emph{absolu}, calculé à partir de la date
+théorique précédente :
+
+\begin{lstlisting}[caption={Tâche périodique : délai relatif (dérive) contre délai absolu (sans dérive).}]
+/* A EVITER : la periode reelle vaut T + C + gigue */
+for (;;) { calcul(); vTaskDelay(pdMS_TO_TICKS(10)); }
+
+/* FreeRTOS : reveil absolu */
+TickType_t next = xTaskGetTickCount();
+for (;;) { calcul(); vTaskDelayUntil(&next, pdMS_TO_TICKS(10)); }
+
+/* POSIX (Linux) : reveil absolu en nanosecondes, independant du tick */
+struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
+for (;;) {
+    calcul();
+    next.tv_nsec += 10000000; if (next.tv_nsec >= 1000000000) { next.tv_nsec -= 1000000000; next.tv_sec++; }
+    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+}
+\end{lstlisting}
+
+\begin{rappel}{App.~D.6.2 et §3.2.4}
+C'est exactement le rôle de \texttt{delay until Next} en Ada, avec \texttt{Next := Next + Interval}, et du
+timer logiciel périodique qui poste un sémaphore dans la figure~3.13 d'Ingo.
+\end{rappel}

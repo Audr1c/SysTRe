@@ -1,0 +1,53 @@
+\documentclass[11pt,a4paper,twoside,openany]{report}
+\input{preambule}
+
+\begin{document}
+\pagenumbering{roman}
+\begin{titlepage}
+\centering
+\vspace*{3.2cm}
+{\Huge\bfseries Systèmes d'exploitation\\[4pt] temps réel\par}
+\vspace{0.6cm}
+{\Large Notes de cours — SysTRe, Phelma 3A SEI\par}
+\vspace{0.3cm}
+{\large en lien avec IL2206 Embedded Systems et IL2212 Embedded Software (KTH)\par}
+\vspace{1.6cm}
+\begin{tikzpicture}[x=0.42cm,y=1cm]
+  \foreach \s/\e/\c in {0/2/tA,4/6/tA,8/10/tA,2/3/tB,6/8/tB,3/4/tC,10/11/tC}
+    \draw[fill=\c,draw=\c!60!black] (\s,0) rectangle (\e,0.5);
+  \draw[->,axis] (0,0) -- (13,0);
+  \foreach \t in {0,4,8,12} \draw[rel] (\t,0) -- (\t,0.8);
+\end{tikzpicture}
+\vfill
+{\large Rédigé d'après les cours de S.~Huet (OS temps réel, Linux temps réel)\\
+et S.~Mancini (ordonnancement temps réel), Grenoble INP — Phelma\par}
+\vspace{0.4cm}
+{\normalsize Mise en forme et notations alignées sur les notes\\
+\emph{Embedded System Design} d'Ingo Sander (KTH, version 1.6.0, 2026)\par}
+\vspace{1.2cm}
+{\normalsize Version du \today\par}
+\end{titlepage}
+
+\tableofcontents
+\input{chapitres/ch00-avant-propos}
+
+\cleardoublepage
+\pagenumbering{arabic}
+\input{chapitres/ch01-introduction}
+\input{chapitres/ch02-architectures}
+\input{chapitres/ch03-noyau}
+\input{chapitres/ch04-synchronisation}
+\input{chapitres/ch05-memoire-choix}
+\input{chapitres/ch06-linux}
+\input{chapitres/ch07-ordonnancement}
+\input{chapitres/ch08-ressources}
+\input{chapitres/ch09-exercices}
+\input{chapitres/ch10-corriges}
+
+\appendix
+\renewcommand{\thechapter}{\Alph{chapter}}
+\input{chapitres/annexeA-formulaire}
+\input{chapitres/annexeB-api}
+
+\input{chapitres/bibliographie}
+\end{document}

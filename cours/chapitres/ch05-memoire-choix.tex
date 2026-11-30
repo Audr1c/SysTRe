@@ -1,0 +1,135 @@
+\chapter{Mémoire, choix d'un RTOS et portabilité}
+\label{ch:memoire}
+
+\section{Allocation dynamique de mémoire\enspace\Nouv}
+
+Une tâche ne peut être admise que si le système est capable de satisfaire ses besoins mémoire \emph{au pire
+moment} (besoin « pic »). Or l'allocation dynamique classique (\texttt{malloc}/\texttt{free}) est une source
+d'indéterminisme :
+\begin{itemize}
+  \item après de nombreuses allocations et libérations de tailles variées, la mémoire libre est
+        \textbf{fragmentée} : il peut y avoir assez d'octets libres au total, mais pas de bloc contigu assez
+        grand, et l'allocation échoue ;
+  \item le \textbf{temps de recherche} d'un bloc libre contigu dépend de l'historique des allocations, donc n'est
+        pas borné de façon utile ;
+  \item les transferts mémoire (DMA) vers des zones éparpillées sont plus longs.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.5cm,y=0.6cm,font=\scriptsize]
+\node[anchor=west,font=\footnotesize\bfseries] at (0,1.6) {tas géré par malloc/free};
+\foreach \s/\e/\c in {0/3/tA,3/4/white,4/7/tB,7/9/white,9/11/tC,11/12/white,12/16/tD,16/18/white,18/20/tA}
+  \draw[fill=\c] (\s,0) rectangle (\e,1);
+\node[anchor=north west,bad,font=\footnotesize] at (0,-0.1) {6 cases libres au total, mais une demande de 3 cases contiguës échoue};
+\begin{scope}[yshift=-2.6cm]
+\node[anchor=west,font=\footnotesize\bfseries] at (0,1.6) {pool de blocs de taille fixe};
+\foreach \i in {0,...,9} \draw[fill={\ifodd\i tC!50\else white\fi}] (\i*2,0) rectangle ++(2,1);
+\node[anchor=north west,nouv!70!black,font=\footnotesize] at (0,-0.1) {allocation = retirer un bloc d'une liste chaînée : temps constant, pas de fragmentation};
+\end{scope}
+\end{tikzpicture}
+\caption{Fragmentation d'un tas (en haut) et pool de blocs de taille fixe (en bas).}
+\label{fig:frag}
+\end{figure}
+
+\noindent La solution temps réel est le \textbf{pré-partitionnement} : on réserve à l'initialisation des zones
+contiguës découpées en blocs de taille fixe (\emph{memory pools} ou \emph{partitions} : \texttt{OSMemCreate} de
+µC/OS-II, \texttt{memPartCreate} de VxWorks). Allouer ou libérer un bloc revient à retirer ou remettre un élément
+d'une liste chaînée, en temps constant, sans fragmentation. Plus radicalement, les normes de sûreté imposent
+souvent \emph{toute} l'allocation à l'initialisation (FreeRTOS avec \texttt{configSUPPORT\_STATIC\_ALLOCATION},
+profil Ravenscar en Ada \ingo{App.~D.6.5}).
+
+\section{Mémoire virtuelle : l'exemple de Linux\enspace\Nouv}
+\label{sec:mlock}
+
+Sous un OS avec MMU, la mémoire d'un processus est \emph{virtuelle} et chargée \textbf{à la demande} :
+\begin{itemize}
+  \item au lancement, le code et les bibliothèques ne sont pas recopiés en RAM : ils sont seulement
+        \emph{projetés} dans l'espace virtuel, et les pages correspondantes sont marquées absentes dans la MMU ;
+  \item au premier accès à une page absente se produit une \textbf{faute de page} : le noyau alloue une page
+        physique et, si nécessaire, charge son contenu depuis le disque (des millisecondes !) ;
+  \item la pile n'est pas allouée statiquement : quand elle grandit sur une nouvelle page, celle-ci est
+        allouée dynamiquement au moment de l'accès.
+\end{itemize}
+Une tâche temps réel peut donc subir une faute de page au pire moment, par exemple la première fois qu'elle
+traverse une branche de code rarement exécutée. La parade est l'appel système \texttt{mlockall()} :
+
+\begin{lstlisting}[caption={Verrouillage de la mémoire d'un processus temps réel sous Linux.}]
+#include <sys/mman.h>
+#define PILE_MAX (64 * 1024)
+static void prefault_pile(void) {
+    volatile unsigned char tampon[PILE_MAX];          /* force l'allocation des pages de pile */
+    for (size_t i = 0; i < PILE_MAX; i += 4096) tampon[i] = 0;
+}
+int main(void) {
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {    /* toutes les pages presentes et futures */
+        perror("mlockall"); return 1;                 /* echec possible : voir ulimit -l      */
+    }
+    prefault_pile();
+    /* ... creation des threads temps reel, puis boucle temps reel ... */
+}
+\end{lstlisting}
+
+\begin{itemize}[nosep]
+  \item \texttt{MCL\_CURRENT} charge et verrouille en RAM toutes les pages déjà projetées ;
+  \item \texttt{MCL\_FUTURE} fera de même pour toutes les pages projetées ultérieurement ;
+  \item l'appel peut échouer si la mémoire est insuffisante ou si la limite du processus est atteinte
+        (\texttt{ulimit -l}, \texttt{RLIMIT\_MEMLOCK}) ;
+  \item comme la pile ne se remplit que lorsqu'on y touche, on la « pré-touche » à l'initialisation avec un
+        tableau local de la taille maximale prévue.
+\end{itemize}
+
+\section{Critères de choix d'un RTOS\enspace\Nouv}
+\label{sec:choix}
+
+Les transparents donnent une liste de critères ; on peut les regrouper en trois familles.
+
+\begin{table}[h]
+\centering
+\caption{Critères de choix d'un RTOS.}
+\label{tab:choix}
+\small
+\begin{tabularx}{\linewidth}{@{}p{3.2cm}X@{}}
+\toprule
+Famille & Critères \\
+\midrule
+Performances temporelles & latence d'interruption (\cref{sec:temps-it}) ; temps de changement de tâche ;
+temps d'exécution des services (bornés ?) \\
+Fonctionnalités & algorithmes d'ordonnancement proposés ; nombre maximal de tâches et de niveaux de
+priorité ; mécanismes de communication et de synchronisation (héritage de priorité ?) ; protocoles de
+communication supportés (TCP/IP, CAN, USB) ; taille mémoire requise \\
+Écosystème et coût & processeurs supportés (BSP) ; outils de développement (débogueur, traceur) ;
+disponibilité du code source ; support après-vente ; certification ; coût des licences et des
+redevances par unité \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Les articles de comparaison fournis avec le cours (\emph{Benchmarking Real-Time Operating Systems},
+\emph{Timing comparison of the real-time operating systems for small microcontrollers}) mesurent précisément
+ces grandeurs (latence d'interruption, temps de commutation, temps de prise et de libération d'un sémaphore,
+taille du noyau) sur un même microcontrôleur, pour FreeRTOS, µC/OS-II/III, Keil RTX ou RT-Thread. Leur
+conclusion est qu'aucun noyau ne l'emporte sur tous les critères : chacun est meilleur sur certains services
+et moins bon sur d'autres. Il faut donc mesurer les services dont \emph{son} application a besoin plutôt que se
+fier à un classement global.
+
+\begin{attention}[Valeur moyenne ou maximale ?]
+Pour du temps réel strict, seule la \textbf{valeur maximale} d'une latence ou d'un temps de service compte.
+Une latence moyenne de 2~µs avec un maximum de 400~µs est pire, pour un système critique, qu'une latence
+constante de 20~µs. C'est toute la logique des histogrammes du \cref{ch:linux}.
+\end{attention}
+
+\section{Portabilité d'une application\enspace\Nouv}
+
+Une application temps réel doit pouvoir changer de RTOS et de matériel.
+\begin{itemize}
+  \item \textbf{Entre RTOS} : en utilisant une interface de programmation \emph{standard}, la norme POSIX et
+        ses extensions temps réel IEEE~1003.1b (\texttt{sched\_setscheduler}, \texttt{sem\_t},
+        \texttt{mq\_send}, \texttt{timer\_create}, \texttt{clock\_nanosleep}) et threads 1003.1c
+        (\texttt{pthread}). VxWorks, RTEMS, QNX, Linux et (via une couche d'adaptation) FreeRTOS la proposent ;
+        certains RTOS offrent plusieurs interfaces (API native, POSIX, « skins » d'autres RTOS comme Xenomai,
+        \cref{sec:xenomai}).
+  \item \textbf{Entre matériels} : grâce au \textbf{BSP} (\emph{Board Support Package}) fourni avec le RTOS
+        pour chaque carte : démarrage, timer du tick, contrôleur d'interruptions, pilotes de base.
+\end{itemize}
+L'annexe~\ref{ch:api} met en regard les appels VxWorks, POSIX et FreeRTOS des principaux services.

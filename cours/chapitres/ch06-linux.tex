@@ -1,0 +1,415 @@
+\chapter{Linux et le temps réel}
+\label{ch:linux}
+
+Ce chapitre est entièrement nouveau par rapport à IL2212, qui utilisait FreeRTOS sur microcontrôleur. Il
+s'appuie sur le livre de C.~Blaess, \emph{Solutions temps réel sous Linux}, et sert de base au TP. La question
+est simple : un noyau conçu pour maximiser le débit et l'équité peut-il garantir des temps de réponse ? Nous
+verrons trois réponses : utiliser correctement les politiques temps réel du noyau standard, appliquer le
+correctif PREEMPT\_RT, ou placer un co-noyau temps réel sous Linux.
+
+\section{Les politiques d'ordonnancement de Linux\enspace\Nouv}
+
+Linux propose, conformément à POSIX~1003.1b, plusieurs politiques d'ordonnancement, que l'on choisit
+\emph{par thread} (\cref{fig:linux-prio}).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize,x=1cm,y=0.42cm]
+\draw[fill=tE!60] (0,10) rectangle (6,12) node[pos=.5,align=center] {SCHED\_DEADLINE (EDF + CBS)};
+\draw[fill=tA!80] (0,4) rectangle (6,10) node[pos=.5,align=center] {SCHED\_FIFO / SCHED\_RR\\priorité statique 1 à 99\\(99 = la plus haute)};
+\draw[fill=tC!60] (0,1.2) rectangle (6,4) node[pos=.5,align=center] {SCHED\_OTHER, SCHED\_BATCH\\priorité statique 0, \emph{nice} de $-20$ à $+19$};
+\draw[fill=hw] (0,0) rectangle (6,1.2) node[pos=.5] {SCHED\_IDLE};
+\draw[->,thick] (-0.4,0) -- (-0.4,12.4) node[above,align=center] {plus\\prioritaire};
+\node[anchor=west,align=left] at (6.3,11) {tâches à échéance (noyau $\geq$ 3.14)};
+\node[anchor=west,align=left] at (6.3,7) {\textbf{temps réel} : préemption stricte\\par priorité, pas de partage équitable};
+\node[anchor=west,align=left] at (6.3,2.6) {\textbf{temps partagé} : ordonnanceur équitable\\(CFS, puis EEVDF depuis le noyau 6.6)};
+\node[anchor=west,align=left] at (6.3,0.6) {tâches de fond};
+\end{tikzpicture}
+\caption{Classes d'ordonnancement de Linux. Une tâche d'une classe supérieure préempte toujours une tâche
+d'une classe inférieure. Le cours traite les classes temps réel et temps partagé ; SCHED\_DEADLINE est donné
+pour information.}
+\label{fig:linux-prio}
+\end{figure}
+
+\paragraph{Temps partagé (priorité statique 0).}
+\begin{itemize}[nosep]
+  \item \textbf{SCHED\_OTHER} (norme POSIX) : tourniquet avec partage de temps, pour les processus interactifs
+        non temps réel. Entre tâches de cette classe, l'ordonnancement est équitable et tient compte de la
+        valeur \emph{nice} (de $-20$, plus favorable, à $+19$, moins favorable ; réglée par \texttt{nice} ou
+        \texttt{setpriority}).
+  \item \textbf{SCHED\_BATCH} : idem, avec une petite pénalité ; pour le calcul intensif non interactif.
+  \item \textbf{SCHED\_IDLE} : tâches de fond, ordonnancées comme si leur \emph{nice} était au-delà de $+19$.
+\end{itemize}
+
+\paragraph{Temps réel (priorité statique 1 à 99).}
+\begin{itemize}
+  \item \textbf{SCHED\_FIFO} : pas de partage de temps. Une tâche s'exécute tant qu'elle a du travail et
+        qu'aucune tâche plus prioritaire n'est prête. Si elle est préemptée par une tâche plus prioritaire, elle
+        reste \emph{en tête} de la file de son niveau ; si elle se bloque puis redevient prête, elle est placée
+        \emph{en fin} de file de son niveau. Attention : un appel à \texttt{sched\_setscheduler} ou
+        \texttt{sched\_setparam} la replace en tête.
+  \item \textbf{SCHED\_RR} : comme SCHED\_FIFO, mais avec un tourniquet \emph{à l'intérieur d'un même niveau de
+        priorité} : une tâche ne garde le processeur qu'au plus un quantum (consultable par
+        \texttt{sched\_rr\_get\_interval}), puis passe en fin de file de son niveau.
+\end{itemize}
+
+\begin{rappel}{App.~D.6.3}
+C'est la même structure que les politiques de l'annexe temps réel d'Ada : \texttt{FIFO\_Within\_Priorities}
+correspond à SCHED\_FIFO, \texttt{Round\_Robin\_Within\_Priorities} à SCHED\_RR, et
+\texttt{EDF\_Across\_Priorities} à l'esprit de SCHED\_DEADLINE. Ingo note d'ailleurs que GNAT sous Linux ne
+supporte pas l'EDF mais supporte les priorités fixes.
+\end{rappel}
+
+\paragraph{Mise en œuvre.} On choisit la politique avec \texttt{chrt} depuis un shell ou
+\texttt{sched\_setscheduler} depuis un programme. Avant le noyau 2.6.12, seul un processus privilégié pouvait
+fixer une priorité statique non nulle ; depuis, un processus non privilégié le peut jusqu'à la limite
+\texttt{RLIMIT\_RTPRIO}.
+
+\begin{lstlisting}[style=sh]
+chrt -f 99 ./mesure          # lancer en SCHED_FIFO, priorite 99
+chrt -r 50 ./calcul          # SCHED_RR, priorite 50
+chrt -p 1234                 # afficher la politique du processus 1234
+\end{lstlisting}
+
+\begin{lstlisting}[caption={Passage d'un processus en SCHED\_FIFO.}]
+#include <sched.h>
+struct sched_param p = { .sched_priority = 80 };
+if (sched_setscheduler(0 /* moi */, SCHED_FIFO, &p) != 0) perror("sched_setscheduler");
+\end{lstlisting}
+
+\begin{table}[h]
+\centering
+\caption{Appels système liés à l'ordonnancement (d'après Blaess).}
+\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Appel & Rôle \\
+\midrule
+\texttt{nice()}, \texttt{getpriority()}, \texttt{setpriority()} & priorité des processus en temps partagé \\
+\texttt{sched\_setscheduler()}, \texttt{sched\_getscheduler()} & politique et priorité d'un processus \\
+\texttt{sched\_setparam()}, \texttt{sched\_getparam()} & priorité seule \\
+\texttt{sched\_yield()} & céder le processeur sans se bloquer \\
+\texttt{sched\_get\_priority\_min/max()} & bornes de priorité d'une politique \\
+\texttt{sched\_rr\_get\_interval()} & quantum du tourniquet SCHED\_RR \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{attention}[Garde-fou du noyau]
+Par défaut, Linux réserve 5~\% du temps aux tâches non temps réel : les tâches SCHED\_FIFO/RR ne peuvent
+consommer que 950~ms par seconde (\texttt{/proc/sys/kernel/sched\_rt\_runtime\_us} = 950000). C'est une
+protection contre une boucle infinie à priorité 99 qui gèlerait la machine, mais c'est aussi une source de
+gigue si on l'ignore.
+\end{attention}
+
+\section{Évolution de l'ordonnanceur\enspace\Nouv}
+
+\begin{itemize}[nosep]
+  \item \textbf{1991--2003} (versions 0.01 à 2.4) : la fonction \texttt{schedule()} calcule une
+        « qualité » (\emph{goodness}) pour chaque processus et choisit la meilleure ; complexité $O(n)$ en
+        nombre de tâches.
+  \item \textbf{2003} (2.6, Ingo Molnár) : ordonnanceur $O(1)$, pour améliorer la latence d'ordonnancement et la
+        réactivité des tâches interactives.
+  \item \textbf{2004--2009} : nombreuses propositions (\emph{staircase}, \emph{Rotating Staircase Deadline} et
+        BFS de Con Kolivas, ordonnanceur par domaines de Nick Piggin) ; en \textbf{2007}, Molnár introduit le
+        \emph{Completely Fair Scheduler} (CFS, noyau 2.6.23), complété par l'équité entre groupes.
+  \item \textbf{2023} (noyau 6.6) : CFS est remplacé par EEVDF (\emph{Earliest Eligible Virtual Deadline First}).
+\end{itemize}
+Toutes ces évolutions concernent la classe \emph{temps partagé}. Les classes SCHED\_FIFO et SCHED\_RR, elles,
+sont restées des ordonnanceurs à priorités fixes très simples, ce qui est exactement ce que demande la
+théorie (RM, DM).
+
+\section{Mesurer la prévisibilité\enspace\Nouv}
+\label{sec:mesure}
+
+\begin{encadre}{Principe de mesure (Blaess)}
+On ne juge pas un système temps réel sur une moyenne, mais sur la \textbf{distribution} des latences, et
+surtout sur son \textbf{maximum}, mesurés \textbf{sous forte charge} de calcul \emph{et} d'interruptions.
+\end{encadre}
+
+Deux expériences du cours illustrent la méthode.
+
+\paragraph{Préemption en temps partagé.} Un programme lit l'heure en boucle (\texttt{gettimeofday}) et enregistre
+chaque saut supérieur à un seuil : chaque saut est un instant où le processus a été préempté. En SCHED\_OTHER,
+on observe des préemptions régulières de quelques millisecondes, dues au partage équitable avec les autres
+processus.
+
+\paragraph{Timer périodique à 1~kHz.} Un timer POSIX (\texttt{timer\_create}, \texttt{timer\_settime}) envoie un
+signal toutes les 1000~µs ; le gestionnaire mesure l'intervalle réel entre deux signaux avec
+\texttt{clock\_gettime}. On compare le temps partagé et SCHED\_FIFO~99 (\texttt{chrt -f 99}), avec et sans
+perturbation (boucles actives et sommeils d'autres processus). Les résultats de Blaess sont reportés au
+\cref{tab:blaess} et à la \cref{fig:blaess}.
+
+\begin{table}[h]
+\centering
+\caption{Intervalle mesuré entre deux déclenchements d'un timer de période 1000~µs (5000 mesures, d'après Blaess).}
+\label{tab:blaess}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Configuration & min (µs) & max (µs) & moyenne (µs) & écart-type (µs) \\
+\midrule
+Temps partagé, sans charge & 251 & 1764 & 999 & 32 \\
+Temps partagé, avec charge & 346 & 4234 & 1001 & 78 \\
+SCHED\_FIFO 99, sans charge & 987 & 1013 & 999 & 1 \\
+SCHED\_FIFO 99, avec charge & 951 & 1048 & 1000 & 5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=12cm,height=4.6cm,xmin=0,xmax=4500,ymin=0.5,ymax=4.5,
+  ytick={1,2,3,4},yticklabels={FIFO 99 + charge,FIFO 99,partagé + charge,partagé},
+  xlabel={intervalle mesuré (µs)},tick label style={font=\footnotesize},label style={font=\footnotesize},
+  xtick={0,500,1000,1500,2000,2500,3000,3500,4000,4500},grid=major,grid style={black!10}]
+\addplot[only marks,mark=|,mark size=4pt,thick,bad,error bars/.cd,x dir=both,x explicit,error bar style={thick,bad}]
+  coordinates {(1000,4) -= (749,0) += (764,0)  (1001,3) -= (655,0) += (3233,0)};
+\addplot[only marks,mark=|,mark size=4pt,thick,kth,error bars/.cd,x dir=both,x explicit,error bar style={thick,kth}]
+  coordinates {(999,2) -= (12,0) += (14,0)  (1000,1) -= (49,0) += (48,0)};
+\draw[dashed] (axis cs:1000,0.5) -- (axis cs:1000,4.5);
+\end{axis}
+\end{tikzpicture}
+\caption{Plage [min, max] des intervalles mesurés (\cref{tab:blaess}). La moyenne est la même partout (1000~µs) :
+seule la plage, donc le pire cas, distingue un comportement temps réel.}
+\label{fig:blaess}
+\end{figure}
+
+\noindent Conclusion : sur un noyau standard, une tâche SCHED\_FIFO est \emph{peu sensible} à l'activité des
+tâches en temps partagé (pire cas +48~µs sous charge, contre +3234~µs en temps partagé). En revanche, elle reste
+\emph{sensible à l'activité du noyau} lui-même : appels système longs des autres processus, traitement des
+interruptions. C'est l'objet des deux sections suivantes. L'outil standard pour ce type de mesure est
+aujourd'hui \texttt{cyclictest} (suite \texttt{rt-tests}).
+
+\section{Préemptibilité du noyau\enspace\Nouv}
+
+\begin{attention}[Ne pas confondre]
+L'ordonnancement des \emph{processus} sous Linux a \textbf{toujours été préemptif} : un processus utilisateur
+peut toujours être préempté par un processus plus prioritaire. Ce qui n'était pas préemptible, c'est
+l'exécution \textbf{en mode noyau} (pendant un appel système ou le traitement d'une interruption). Question
+du DS 2020-2021 : « un processus utilisateur sur un noyau non préemptible peut-il être préempté par un autre
+processus utilisateur ? » Réponse : oui, tant qu'il s'exécute en mode utilisateur ; s'il est dans un appel
+système, la préemption est différée jusqu'au retour en mode utilisateur (ou au prochain point de
+préemption).
+\end{attention}
+
+Depuis le noyau 2.6, la configuration propose plusieurs niveaux de préemptibilité :
+\begin{itemize}[nosep]
+  \item \textbf{No forced preemption} (serveurs) : le code noyau n'est jamais préempté ; maximise le débit ;
+  \item \textbf{Voluntary kernel preemption} (postes de travail) : des points de préemption explicites sont
+        ajoutés dans les longs chemins du noyau ;
+  \item \textbf{Preemptible kernel} (systèmes réactifs) : le code noyau est préemptible partout, sauf dans les
+        sections protégées par des verrous tournants (\emph{spinlocks}) ou avec interruptions masquées ;
+  \item \textbf{Fully preemptible kernel (Real-Time)} : apporté par PREEMPT\_RT (\cref{sec:preemptrt}).
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=0.62cm,y=0.75cm,font=\footnotesize]
+\foreach \yy/\titre/\pre in {0/{(a) noyau non préemptible}/0,-4.0/{(b) noyau préemptible}/1}{
+\begin{scope}[yshift=\yy cm*0.75]
+  \node[anchor=west,font=\small\bfseries] at (-4.2,2.5) {\titre};
+  \node[anchor=east] at (-0.2,1.25) {tâche RT (FIFO 99)};
+  \node[anchor=east] at (-0.2,0.25) {processus P};
+  \draw[->,axis] (0,1) -- (21,1); \draw[->,axis] (0,0) -- (21,0);
+  \draw[fill=tC] (0,0) rectangle (3,0.5) node[pos=.5] {user};
+  \draw[rel] (5,1) -- (5,1.8) node[above,font=\scriptsize] {réveil};
+  \ifnum\pre=0
+    \draw[fill=kern] (3,0) rectangle (13,0.5) node[pos=.5] {appel système (mode noyau)};
+    \draw[fill=tA] (13,1) rectangle (16,1.5);
+    \draw[fill=tC] (16,0) rectangle (18,0.5) node[pos=.5] {user};
+    \draw[bad,thick,dashed] (5.1,1.25) -- (13,1.25) node[midway,above,font=\scriptsize,text=bad] {latence = fin de l'appel système};
+  \else
+    \draw[fill=kern] (3,0) rectangle (5.5,0.5);
+    \draw[fill=tA] (5.5,1) rectangle (8.5,1.5);
+    \draw[fill=kern] (8.5,0) rectangle (16,0.5) node[pos=.5] {suite de l'appel système};
+    \draw[fill=tC] (16,0) rectangle (18,0.5) node[pos=.5] {user};
+    \node[font=\scriptsize,anchor=west] at (8.7,1.25) {préemption au prochain point autorisé};
+  \fi
+\end{scope}}
+\end{tikzpicture}
+\caption{Effet de la préemptibilité du noyau sur la latence d'une tâche temps réel réveillée pendant un appel
+système d'un processus moins prioritaire.}
+\label{fig:kpreempt}
+\end{figure}
+
+\noindent Blaess l'illustre par une mesure : un caractère est envoyé sur le port série d'une machine Linux, une
+tâche temps réel le renvoie, et l'on mesure le délai aller-retour ; un module noyau perturbateur fait une
+attente active de 500~ms toutes les 5~s. Les deux histogrammes du cours (noyau non préemptible et noyau
+préemptible) montrent que la préemptibilité du noyau supprime l'essentiel des latences longues causées par
+cette activité noyau : la tâche temps réel n'a plus à attendre la fin du code noyau en cours.
+
+\section{Le traitement des interruptions sous Linux\enspace\Nouv}
+\label{sec:tophalf}
+
+Que se passe-t-il lors d'un \texttt{ping} ? La carte réseau lève une interruption, le pilote récupère la trame,
+la pile IP la traite et produit la réponse. Si tout cela se faisait dans l'ISR, interruptions masquées, la
+latence du système serait énorme. Le noyau sépare donc le traitement en deux parties :
+\begin{itemize}[nosep]
+  \item la \textbf{top half} : exécutée immédiatement, le plus rapidement possible (acquitter, copier la
+        trame, planifier la suite) ;
+  \item la \textbf{bottom half} : traitement différé (\emph{softirq}, \emph{tasklet}, \emph{workqueue}), exécuté
+        plus tard, interruptions démasquées.
+\end{itemize}
+Le problème pour le temps réel est que les \emph{softirqs} s'exécutent avant tout processus, y compris une tâche
+SCHED\_FIFO~99 : une rafale réseau retarde la tâche la plus prioritaire du système. Deux solutions existent :
+\begin{enumerate}
+  \item transférer la plus grande partie du traitement dans des \textbf{threads noyau ordonnancés} comme les
+        autres tâches, avec une priorité choisie (interruptions « threadées ») : c'est \textbf{Linux-rt}
+        (PREEMPT\_RT) ;
+  \item ajouter \textbf{sous} le noyau Linux un noyau temps réel qui reçoit toutes les interruptions et ne les
+        transmet à Linux que lorsqu'aucune tâche temps réel n'est prête : ce sont les \textbf{co-noyaux}
+        (RTLinux, RTAI, Xenomai).
+\end{enumerate}
+
+\section{Linux-rt : le correctif PREEMPT\_RT\enspace\Nouv}
+\label{sec:preemptrt}
+
+PREEMPT\_RT, porté par Thomas Gleixner, Ingo Molnár et d'autres, transforme le noyau standard en noyau
+\emph{entièrement préemptible} sans changer l'API vue par les applications :
+\begin{itemize}
+  \item \textbf{interruptions threadées} : un pilote fournit deux fonctions, l'une appelée dès l'arrivée de
+        l'IRQ qui vérifie seulement que l'interruption le concerne, l'autre exécutée dans un \emph{thread noyau}
+        SCHED\_FIFO de priorité 50 par défaut, modifiable avec \texttt{chrt} ;
+  \item \textbf{verrous préemptibles} : la plupart des \emph{spinlocks} deviennent des mutex à héritage de
+        priorité (\emph{rt\_mutex}), donc les sections critiques du noyau deviennent préemptibles ;
+  \item \textbf{softirqs} exécutées dans des threads, elles aussi ordonnancées.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize,x=1cm,y=0.42cm]
+\draw[fill=tA!90] (0,8) rectangle (6,10) node[pos=.5] {tâche critique (FIFO 80)};
+\draw[fill=tD!70] (0,6) rectangle (6,8) node[pos=.5] {thread d'IT GPIO (FIFO 70)};
+\draw[fill=tD!40] (0,4) rectangle (6,6) node[pos=.5] {threads d'IT réseau, disque (FIFO 50)};
+\draw[fill=tA!40] (0,2) rectangle (6,4) node[pos=.5] {tâche RT secondaire (FIFO 20)};
+\draw[fill=tC!60] (0,0) rectangle (6,2) node[pos=.5] {processus SCHED\_OTHER};
+\draw[->,thick] (-0.4,0) -- (-0.4,10.4) node[above] {priorité};
+\node[anchor=west,align=left] at (6.4,5) {Avec PREEMPT\_RT, le traitement d'une interruption\\
+devient une tâche comme une autre : on place chaque\\source d'IT dans l'échelle des priorités, au-dessus ou\\
+au-dessous des tâches temps réel, exactement comme\\le demande l'analyse RM/DM du \cref{ch:ordo}.};
+\end{tikzpicture}
+\caption{Échelle de priorités typique avec interruptions threadées.}
+\label{fig:rt-threads}
+\end{figure}
+
+\begin{attention}[Mise à jour par rapport aux transparents]
+Les transparents (d'après Blaess 2012) présentent PREEMPT\_RT comme un correctif à appliquer au noyau. Depuis le
+noyau \textbf{6.12} (fin 2024), PREEMPT\_RT est intégré au noyau officiel : on l'active par une simple option de
+configuration (\texttt{CONFIG\_PREEMPT\_RT}). Le principe est inchangé.
+\end{attention}
+
+\section{Les co-noyaux temps réel\enspace\Nouv}
+\label{sec:xenomai}
+
+L'idée commune est de placer un petit noyau temps réel \emph{sous} Linux. Le co-noyau reçoit toutes les
+interruptions, ordonnance ses propres tâches temps réel, et \textbf{Linux tout entier n'est que sa tâche de plus
+basse priorité} : il ne s'exécute que lorsqu'aucune tâche temps réel n'est prête (\cref{fig:conoyau}).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize,x=1cm,y=1cm]
+\begin{scope}
+\node[font=\small\bfseries] at (2.1,4.0) {(a) Linux seul};
+\draw[fill=hw] (0,0) rectangle (4.2,0.7) node[pos=.5] {matériel (IT)};
+\draw[fill=kern] (0,0.7) rectangle (4.2,1.9) node[pos=.5,align=center] {noyau Linux\\(pilotes, ordonnanceur)};
+\foreach \i/\c in {0/tC,1/tC,2/tA}\draw[fill=\c] (\i*1.4+0.05,1.95) rectangle ++(1.3,1.5) node[pos=.5,align=center] {proc.};
+\end{scope}
+\begin{scope}[xshift=5.4cm]
+\node[font=\small\bfseries] at (4.4,4.0) {(b) Linux posé sur un co-noyau};
+\draw[fill=hw] (0,0) rectangle (8.8,0.7) node[pos=.5] {matériel (IT)};
+\draw[fill=kern!60!tD] (0,0.7) rectangle (8.8,1.25) node[pos=.5] {pipeline d'interruptions (ADEOS / I-pipe / Dovetail)};
+\draw[fill=tE!50] (0,1.25) rectangle (3.0,1.95) node[pos=.5] {co-noyau RT};
+\draw[fill=tA] (0.05,1.95) rectangle (1.45,3.45) node[pos=.5,align=center] {tâche\\RT};
+\draw[fill=tA] (1.55,1.95) rectangle (2.95,3.45) node[pos=.5,align=center] {tâche\\RT};
+\draw[fill=kern] (3.1,1.25) rectangle (8.8,1.95) node[pos=.5] {noyau Linux (tâche de fond du co-noyau)};
+\foreach \i in {0,1,2} \draw[fill=tC] (3.15+\i*1.88,1.95) rectangle ++(1.78,1.5) node[pos=.5,align=center] {proc.\\Linux};
+\end{scope}
+\end{tikzpicture}
+\caption{Principe d'un co-noyau. Les interruptions traversent d'abord le domaine temps réel ; elles ne sont
+transmises au domaine Linux, et Linux ne s'exécute, que lorsqu'aucune tâche temps réel n'est prête.}
+\label{fig:conoyau}
+\end{figure}
+
+\paragraph{RTLinux.} Initié dans les années 1990 à l'université du Nouveau-Mexique par Victor Yodaiken et Michael
+Barabanov, objectif : faire du temps réel \emph{strict} avec Linux. Un brevet (1999) couvre le principe d'un
+« système d'exploitation temps réel exécutant des tâches temps réel et exécutant un système d'exploitation
+généraliste en tâche de fond ». Devenu un produit commercial de FSMLabs, racheté par Wind River en 2007.
+
+\paragraph{RTAI.} Projet de l'équipe de Paolo Mantegazza (École polytechnique de Milan) à la fin des années 1990,
+sur le même principe. Mis en péril par le brevet de RTLinux, il s'appuie à partir de 2001 sur \textbf{ADEOS}
+(\emph{Adaptive Domain Environment for Operating Systems}, Karim Yaghmour) : une couche qui fait circuler chaque
+interruption le long d'un \emph{pipeline} de domaines ordonnés par priorité (le domaine temps réel d'abord,
+Linux ensuite). Un domaine peut « retenir » les interruptions pour les domaines suivants, ce qui contourne le
+brevet.
+
+\paragraph{Xenomai.} Initié par Philippe Gerum, d'abord intégré à RTAI, indépendant depuis 2005. Son apport
+principal est de permettre à une tâche temps réel de faire des appels système Linux, grâce à deux
+\textbf{modes} :
+\begin{itemize}[nosep]
+  \item \textbf{mode primaire} : la tâche est ordonnancée par le co-noyau (le \emph{Nucleus}, nommé
+        \emph{Cobalt} dans Xenomai~3) ; comportement temps réel strict ;
+  \item \textbf{mode secondaire} : dès qu'elle appelle un service Linux (fichier, réseau…), la tâche migre et
+        est ordonnancée par le noyau Linux ; elle perd ses garanties jusqu'à son retour en mode primaire.
+\end{itemize}
+Xenomai fournit aussi des \textbf{skins} (personnalités) : des adaptateurs qui traduisent l'API d'autres RTOS
+(VxWorks, VRTX, µITRON, pSOS, POSIX) vers l'API native, pour porter une application existante sans la
+réécrire. Le TP utilise RTDM, l'interface de pilotes temps réel de Xenomai, pour traiter une interruption GPIO
+dans le domaine temps réel.
+
+\begin{attention}[Question de DS]
+« Une tâche utilisateur Linux peut-elle s'exécuter sur un système Xenomai alors qu'une tâche ordonnancée par
+le Nucleus est prête ? » Non : Linux entier est la tâche de plus basse priorité du co-noyau ; il ne reçoit le
+processeur que si aucune tâche du domaine temps réel n'est prête. (Une tâche Xenomai passée en mode secondaire
+n'est plus, à ce moment-là, une tâche du Nucleus.)
+\end{attention}
+
+\section{Synthèse et lien avec le TP}
+
+\begin{table}[h]
+\centering
+\caption{Les solutions Linux pour le temps réel.}
+\label{tab:linux-synth}
+\small
+\begin{tabularx}{\linewidth}{@{}p{2.8cm}XXX@{}}
+\toprule
+ & Noyau standard & Linux-rt (PREEMPT\_RT) & Co-noyau (Xenomai, RTAI) \\
+\midrule
+Tâches temps partagé & équité, aucune garantie & idem & idem \\
+Tâches temps réel & peu sensibles aux autres processus, sensibles au noyau (appels système, IT) &
+prévisibilité améliorée : IT threadées, noyau entièrement préemptible & isolées de Linux : meilleure
+prévisibilité \\
+Code applicatif & POSIX standard & inchangé (pas de modification du code) & API spécifique (ou skin), pilotes
+RTDM \\
+Maintenance & noyau officiel & noyau officiel depuis 6.12 & correctif du noyau à suivre \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Le TP met ces solutions à l'épreuve sur une Raspberry Pi. Il commence par construire un Linux embarqué
+\emph{from scratch} : chaîne de compilation croisée (crosstool-NG, uClibc-ng), chargeur de démarrage (code
+propriétaire de la carte puis U-Boot), noyau avec son \emph{device tree}, système de fichiers racine minimal
+(BusyBox, \texttt{/sbin/init} et scripts de démarrage). Il caractérise ensuite la latence : une carte FPGA DE1
+génère un front montant sur une entrée GPIO de la Raspberry Pi, le système Linux doit faire basculer une sortie
+GPIO en réponse, et le FPGA mesure le délai entre les deux (\cref{fig:tp}). On trace l'histogramme des latences
+sous différentes charges, processeur et interruptions, et pour différents noyaux.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+\node[blk,fill=tB!40,minimum width=36mm,minimum height=20mm] (f) at (0,0) {\textbf{FPGA DE1}\\[2pt]génère le front,\\compte le délai};
+\node[blk,fill=tA!40,minimum width=40mm,minimum height=20mm] (r) at (10,0) {\textbf{Raspberry Pi}\\[2pt]IT GPIO → ISR / tâche\\→ bascule la sortie};
+\draw[arr] (f.east|-0,0.5) -- node[above,font=\scriptsize] {front montant : GPIO\_1[35] → GPIO 23} (r.west|-0,0.5);
+\draw[arr] (r.west|-0,-0.5) -- node[below,font=\scriptsize] {réponse : GPIO 24 → GPIO\_1[1]} (f.east|-0,-0.5);
+\node[below=3mm of f,align=center,font=\scriptsize] {histogramme des latences};
+\node[below=3mm of r,align=center,font=\scriptsize] {charges : calcul, interruptions\\noyaux : standard, préemptible, RT, Xenomai/RTDM};
+\end{tikzpicture}
+\caption{Banc de mesure de latence du TP (brochage d'après la documentation du TP).}
+\label{fig:tp}
+\end{figure}
+
+\begin{encadre}{À retenir}
+Pour juger de la prévisibilité d'une solution, il faut étudier son comportement \textbf{en forte charge} de
+calcul \emph{et} d'interruptions, et regarder le \textbf{maximum} de la distribution des latences, pas sa moyenne.
+\end{encadre}

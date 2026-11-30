@@ -1,0 +1,51 @@
+\chapter{Aide-mémoire des API}
+\label{ch:api}
+
+Les principaux services d'un RTOS dans les trois API rencontrées : VxWorks (cours et DS), POSIX (Linux, TP) et
+FreeRTOS (laboratoire~3 d'IL2212). Seule la sémantique est indiquée ; consultez la documentation pour les
+paramètres exacts.
+
+\begin{table}[h]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}P{2.2cm}LLL@{}}
+\toprule
+Service & VxWorks & POSIX & FreeRTOS \\
+\midrule
+Créer une tâche & \texttt{taskSpawn(nom, prio, opt, pile, f, a1..a10)} & \texttt{pthread\_create} +
+\texttt{pthread\_attr\_setschedpolicy/param} & \texttt{xTaskCreate(f, nom, pile, arg, prio, \&h)} \\
+Priorité & 0 (haute) à 255 & SCHED\_FIFO/RR : 1 à 99 (99 haute) & 0 à \texttt{configMAX\_PRIORITIES}$-1$ (haute) \\
+Changer la priorité & \texttt{taskPrioritySet} & \texttt{pthread\_setschedparam} & \texttt{vTaskPrioritySet} \\
+Délai relatif & \texttt{taskDelay(ticks)} & \texttt{clock\_nanosleep(…, 0, …)} & \texttt{vTaskDelay(ticks)} \\
+Délai absolu (périodique) & via un timer ou une tâche horloge & \texttt{clock\_nanosleep(…, TIMER\_ABSTIME, …)} &
+\texttt{vTaskDelayUntil(\&t, T)} \\
+Sémaphore binaire & \texttt{semBCreate(opt, SEM\_FULL/EMPTY)} & \texttt{sem\_init(\&s, 0, 0/1)} &
+\texttt{xSemaphoreCreateBinary()} (vide) \\
+Sémaphore compteur & \texttt{semCCreate(opt, n)} & \texttt{sem\_init(\&s, 0, n)} &
+\texttt{xSemaphoreCreateCounting(max, n)} \\
+Mutex & \texttt{semMCreate(opt)} & \texttt{pthread\_mutex\_init} & \texttt{xSemaphoreCreateMutex()} \\
+Prendre / rendre & \texttt{semTake(s, t)} / \texttt{semGive(s)} & \texttt{sem\_wait}/\texttt{sem\_post},
+\texttt{pthread\_mutex\_lock/unlock} & \texttt{xSemaphoreTake(s, t)} / \texttt{xSemaphoreGive(s)} \\
+Depuis une ISR & \texttt{semGive} autorisé & \texttt{sem\_post} (async-signal-safe) & \texttt{xSemaphoreGiveFromISR} \\
+Héritage de priorité & option \texttt{SEM\_INVERSION\_SAFE} & \texttt{PTHREAD\_PRIO\_INHERIT} & automatique sur les mutex \\
+Plafond (ICPP) & — & \texttt{PTHREAD\_PRIO\_PROTECT} + \texttt{setprioceiling} & — \\
+File de messages & \texttt{msgQCreate}, \texttt{msgQSend}, \texttt{msgQReceive} & \texttt{mq\_open},
+\texttt{mq\_send}, \texttt{mq\_receive} & \texttt{xQueueCreate}, \texttt{xQueueSend}, \texttt{xQueueReceive} \\
+Section critique courte & \texttt{intLock}/\texttt{intUnlock} & — (espace utilisateur) &
+\texttt{taskENTER\_CRITICAL}/\texttt{taskEXIT\_CRITICAL} \\
+Bloquer l'ordonnanceur & \texttt{taskLock}/\texttt{taskUnlock} & — & \texttt{vTaskSuspendAll}/\texttt{xTaskResumeAll} \\
+Attente : options & \texttt{WAIT\_FOREVER}, \texttt{NO\_WAIT} & versions \texttt{\_timedwait}, \texttt{\_trywait} &
+\texttt{portMAX\_DELAY}, 0 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Options de file d'attente VxWorks.} \texttt{SEM\_Q\_FIFO} : les tâches bloquées sont réveillées dans
+l'ordre d'arrivée ; \texttt{SEM\_Q\_PRIORITY} : la plus prioritaire d'abord (obligatoire avec
+\texttt{SEM\_INVERSION\_SAFE}).
+
+\paragraph{Linux : commandes utiles.} \texttt{chrt -f 80 cmd} (lancer en SCHED\_FIFO 80), \texttt{chrt -p pid}
+(consulter), \texttt{ps -eLo pid,cls,rtprio,comm} (voir les politiques), \texttt{cyclictest -p 99 -m} (mesurer la
+latence), \texttt{taskset} (affinité CPU), \texttt{/proc/sys/kernel/sched\_rt\_runtime\_us} (garde-fou des tâches
+temps réel).

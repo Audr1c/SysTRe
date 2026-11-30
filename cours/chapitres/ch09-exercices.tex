@@ -1,0 +1,266 @@
+\chapter{Exercices}
+\label{ch:exos}
+
+Ces exercices sont inédits mais suivent la structure du DS de SysTRe (1 h, documents autorisés) : code
+concurrent à analyser, interblocage, chronogrammes, questions de cours sur Linux. Les corrigés détaillés sont au
+\cref{ch:corriges}. Le barème indicatif entre parenthèses suppose un sujet sur 40 points.
+
+Conventions, sauf mention contraire : les tâches sont notées $\tau_i(T_i;C_i)$ ou $(\Phi_i;T_i;C_i;D_i)$ ; l'unité de
+temps est le tick ; sous VxWorks, une petite valeur de priorité signifie une priorité haute ; pour LST, les laxités
+sont recalculées à chaque tick entier ainsi qu'à chaque activation et fin de job, et en cas d'égalité on garde la
+tâche en cours, sinon on choisit la tâche de plus petit indice.
+
+% ---------------------------------------------------------------------------------------------
+\exo{Statistiques glissantes partagées}{concurrence}
+
+On considère l'application VxWorks suivante. La tâche \texttt{taskAcq} lit un capteur en continu et tient à jour un
+historique circulaire des 8 dernières mesures ainsi que leur somme. La tâche \texttt{taskMoy} vérifie
+périodiquement la cohérence de l'historique (dans une vraie application, elle calculerait une moyenne glissante).
+
+\begin{lstlisting}
+#include <vxWorks.h>
+#include <stdio.h>
+#include <taskLib.h>
+#define N 8
+#define PRIO_ACQ 20
+#define PRIO_MOY 10
+
+typedef struct { int val[N]; int somme; int nb; } t_hist;
+t_hist h;                                    /* initialisee a zero */
+int lireCapteur(void);                       /* bloquante : attend une conversion ADC */
+
+void taskAcq(void) {
+    int i = 0;
+    while (1) {
+        int v = lireCapteur();
+        h.somme -= h.val[i];
+        h.val[i] = v;
+        h.somme += v;
+        if (h.nb < N) h.nb++;
+        i = (i + 1) % N;
+    }
+}
+
+void taskMoy(void) {
+    while (1) {
+        int k, s = 0;
+        taskDelay(1);
+        for (k = 0; k < h.nb; k++) s += h.val[k];
+        if (s != h.somme) printf("incoherence : s=%d somme=%d\n", s, h.somme);
+    }
+}
+
+int main(void) {
+    taskSpawn("tAcq", PRIO_ACQ, 0, 20000, (FUNCPTR)taskAcq, 0,0,0,0,0,0,0,0,0,0);
+    taskSpawn("tMoy", PRIO_MOY, 0, 20000, (FUNCPTR)taskMoy, 0,0,0,0,0,0,0,0,0,0);
+    return 0;
+}
+\end{lstlisting}
+
+\begin{enumerate}
+  \item Laquelle des deux tâches est la plus prioritaire ? \pts{1}
+  \item En raisonnant sur le code seul, le message « incohérence » devrait-il pouvoir s'afficher ? \pts{1}
+  \item À l'exécution, on observe de temps en temps \texttt{incoherence : s=4127 somme=4093}. Décrivez
+        précisément un scénario d'exécution qui produit ce message. \pts{3}
+  \item Corrigez le programme avec un sémaphore. Précisez la fonction de création, ses paramètres, et les lignes
+        où vous placez \texttt{semTake}/\texttt{semGive}. Justifiez la position de l'appel à \texttt{lireCapteur()}.
+        \pts{3}
+  \item Pourquoi un sémaphore d'exclusion mutuelle (\texttt{semMCreate}) est-il préférable ici à un sémaphore binaire
+        créé plein ? \pts{1}
+  \item On remplace \texttt{taskAcq} par une routine d'interruption \texttt{isrAcq()} déclenchée à chaque fin de
+        conversion ADC, qui exécute le même corps de boucle. Votre solution de la question 4 fonctionne-t-elle encore ?
+        Que proposez-vous ? \pts{2}
+\end{enumerate}
+
+% ---------------------------------------------------------------------------------------------
+\exo{Interblocage dans un robot mobile}{deadlock}
+
+Un robot mobile est piloté par trois tâches qui partagent trois ressources, chacune protégée par un sémaphore
+d'exclusion mutuelle : le contrôleur des moteurs (\texttt{semMot}), la caméra (\texttt{semCam}) et le journal
+en mémoire flash (\texttt{semLog}). Chaque tâche prend deux sémaphores, travaille, puis les rend dans l'ordre
+inverse :
+\begin{center}\small\ttfamily
+\begin{tabular}{@{}lll@{}}
+\toprule
+\normalfont taskNav & \normalfont taskVision & \normalfont taskDiag \\
+\midrule
+semTake(semCam) & semTake(semLog) & semTake(semMot) \\
+semTake(semMot) & semTake(semCam) & semTake(semLog) \\
+\textit{\normalfont travail} & \textit{\normalfont travail} & \textit{\normalfont travail} \\
+semGive(semMot) & semGive(semCam) & semGive(semLog) \\
+semGive(semCam) & semGive(semLog) & semGive(semMot) \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{enumerate}
+  \item Donnez un scénario d'exécution (suite de demandes de sémaphores) qui conduit à un interblocage. Tracez le
+        graphe d'allocation de ressources correspondant et justifiez qu'il y a interblocage. \pts{3}
+  \item On considère le scénario suivant, toutes les ressources étant libres au départ :\\
+        \emph{taskDiag prend semMot, taskDiag prend semLog, taskNav prend semCam, taskNav demande semMot,
+        taskVision demande semLog.}\\
+        Tracez le graphe d'allocation. Y a-t-il interblocage ? Que se passe-t-il ensuite ? \pts{2}
+  \item Rappelez les quatre conditions de Coffman. Pour chacune, dites si elle est remplie par ce programme. \pts{2}
+  \item Modifiez \emph{deux lignes} du programme (sans changer le nombre de sémaphores) pour rendre l'interblocage
+        impossible. Quelle condition de Coffman avez-vous supprimée ? \pts{2}
+  \item Sans modifier le code, un protocole d'accès aux ressources du noyau pourrait-il empêcher cet interblocage
+        sur un monoprocesseur ? Lequel, et à quelle condition ? \pts{1}
+\end{enumerate}
+
+% ---------------------------------------------------------------------------------------------
+\exo{Choisir le bon sémaphore}{semaphores}
+
+Pour chaque situation, indiquez le type de sémaphore (binaire, compteur, mutex), sa \textbf{valeur initiale}, et
+l'ordre des opérations \texttt{take}/\texttt{give} dans chaque tâche ou ISR.
+\begin{enumerate}
+  \item Une ISR de réception UART doit réveiller la tâche \texttt{tCmd} à chaque octet reçu ; aucun octet ne doit
+        être « oublié » si plusieurs arrivent pendant que \texttt{tCmd} travaille. \pts{1}
+  \item Trois tampons DMA identiques sont partagés par quatre tâches émettrices ; une tâche qui ne trouve pas de
+        tampon libre doit attendre. \pts{1}
+  \item Deux tâches \texttt{tGauche} et \texttt{tDroite} commandent chacune une roue et doivent démarrer chaque
+        manœuvre exactement au même moment (aucune ne doit commencer avant que l'autre soit prête). \pts{2}
+  \item Une structure de configuration est lue et modifiée par cinq tâches de priorités différentes ; on veut éviter
+        l'inversion de priorité non bornée. \pts{1}
+\end{enumerate}
+
+% ---------------------------------------------------------------------------------------------
+\exo{RM, EDF ou LST ?}{ordo}
+
+On considère le système de tâches à échéance sur requête
+\[ \tau_1=(4;\,1{,}5),\qquad \tau_2=(3;\,1),\qquad \tau_3=(6;\,1{,}5). \]
+\begin{enumerate}
+  \item Calculez l'utilisation du système. Que peut-on conclure, sans tracer de chronogramme, sur
+        l'ordonnançabilité en RM, en EDF et en LST ? \pts{2}
+  \item Donnez l'ordre de priorité des tâches sous RM, puis calculez le pire temps de réponse de chaque tâche par
+        l'analyse des temps de réponse. \pts{3}
+  \item Complétez le chronogramme de la \cref{fig:ex4-vierge} pour RM, EDF et LST sur $[0;12]$. Pour LST, indiquez la
+        laxité des tâches prêtes aux instants de décision. \pts{6}
+  \item Quel algorithme choisiriez-vous pour ce système ? Argumentez. \pts{2}
+\end{enumerate}
+
+\begin{figure}[h]
+\centering
+\input{chronos/ex4-vierge}
+\caption{Grille de l'exercice~\ref{exo:ordo} (à recopier trois fois : RM, EDF, LST).}
+\label{fig:ex4-vierge}
+\end{figure}
+
+% ---------------------------------------------------------------------------------------------
+\exo{Échéances contraintes : RM ou DM}{dm}
+
+Trois tâches synchrones ($\Phi_i=0$) sont caractérisées par $(T_i;C_i;D_i)$ :
+\[ \tau_1=(10;\,3;\,10),\qquad \tau_2=(15;\,4;\,6),\qquad \tau_3=(20;\,4;\,17). \]
+\begin{enumerate}
+  \item Calculez l'utilisation et la densité du système. Les tests de Liu et Layland et de densité permettent-ils
+        de conclure ? \pts{2}
+  \item Donnez les priorités sous RM puis sous DM. \pts{1}
+  \item Par l'analyse des temps de réponse, montrez que le système n'est pas ordonnançable par RM mais qu'il l'est par
+        DM. \pts{4}
+  \item Tracez l'ordonnancement DM sur $[0;30]$ et vérifiez vos temps de réponse. \pts{2}
+\end{enumerate}
+
+% ---------------------------------------------------------------------------------------------
+\exo{Serveur de tâches apériodiques}{serveur}
+
+Deux tâches périodiques $\tau_1(4;1)$ et $\tau_2(8;2)$ sont ordonnancées par RM. On leur ajoute un serveur de période
+$T_S=5$ et de budget $C_S=1$, ordonnancé par RM avec les autres tâches. Deux requêtes apériodiques arrivent :
+$A_1$ à $t=1$ (durée 1,5) et $A_2$ à $t=11{,}5$ (durée 0,5).
+\begin{enumerate}
+  \item Quelle est la priorité du serveur par rapport à $\tau_1$ et $\tau_2$ ? \pts{1}
+  \item Le serveur est un \emph{serveur par scrutation}. Tracez le chronogramme sur $[0;20]$ (\cref{fig:ex6-vierge}) et
+        donnez les instants de fin de $A_1$ et $A_2$. \pts{3}
+  \item Même question avec un \emph{serveur ajournable}. \pts{3}
+  \item Calculez le pire temps de réponse garanti de $\tau_2$ dans les deux cas (serveur par scrutation analysé comme
+        une tâche périodique ; serveur ajournable avec la formule du double impact). Commentez. \pts{3}
+  \item On remplace le serveur par un \emph{serveur sporadique} de période 5. Quel budget maximal $C_S$ peut-on lui
+        donner en conservant l'ordonnançabilité de $\tau_1$ et $\tau_2$ ? \pts{2}
+\end{enumerate}
+
+\begin{figure}[h]
+\centering
+\input{chronos/ex6-vierge}
+\caption{Grille de l'exercice~\ref{exo:serveur}. Les flèches bleues marquent l'arrivée des requêtes apériodiques ;
+les flèches noires de la ligne $\tau_S$ sont les réveils du serveur.}
+\label{fig:ex6-vierge}
+\end{figure}
+
+% ---------------------------------------------------------------------------------------------
+\exo{Protocoles d'accès aux ressources}{ressources}
+
+\paragraph{Partie A : chronogrammes.} Quatre jobs à priorités fixes (1 = la plus haute) partagent deux ressources
+$A$ et $B$. Le déroulement $[R;t]$ se lit « utilise la ressource $R$ pendant $t$ » ; « – » signifie aucune ressource ;
+$[A,B;1]$ signifie que $B$ est déjà détenue et que $A$ est prise en plus, de façon imbriquée.
+\begin{center}\small
+\begin{tabular}{@{}ccccl@{}}
+\toprule
+Job & activation & $C$ & priorité & déroulement \\
+\midrule
+$J_1$ & 5 & 2 & 1 & $[-;0{,}5]\ [A;1]\ [-;0{,}5]$ \\
+$J_2$ & 3 & 2 & 2 & $[-;0{,}5]\ [B;1]\ [-;0{,}5]$ \\
+$J_3$ & 1 & 2 & 3 & $[-;0{,}5]\ [A;1]\ [-;0{,}5]$ \\
+$J_4$ & 0 & 4 & 4 & $[-;0{,}5]\ [B;2]\ [A,B;1]\ [-;0{,}5]$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{enumerate}
+  \item Calculez les plafonds de $A$ et de $B$. \pts{1}
+  \item Tracez l'ordonnancement sur $[0;11]$ (\cref{fig:ex7-vierge}) avec le protocole à héritage de priorité (PIP).
+        Indiquez la priorité courante de $J_4$ à chaque changement. \pts{3}
+  \item Même question avec OCPP ; indiquez en plus le plafond système $\Pi^*(t)$. Expliquez ce qui se passe à
+        $t=1{,}5$. \pts{4}
+  \item Même question avec ICPP. \pts{3}
+  \item Comparez les temps de réponse de $J_2$ et de $J_3$ dans les trois cas. Commentez. \pts{2}
+\end{enumerate}
+
+\begin{figure}[h]
+\centering
+\input{chronos/ex7-vierge}
+\caption{Grille de la partie A de l'exercice~\ref{exo:ressources}.}
+\label{fig:ex7-vierge}
+\end{figure}
+
+\paragraph{Partie B : temps de blocage.} Quatre tâches périodiques ordonnancées par RM, $\tau_1(20;3)$, $\tau_2(25;4)$,
+$\tau_3(50;6)$, $\tau_4(100;10)$, utilisent trois ressources ; le tableau donne la durée de la plus longue section
+critique de chaque tâche sur chaque ressource.
+\begin{center}\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & $S_1$ & $S_2$ & $S_3$ \\
+\midrule
+$\tau_1$ & 1 & – & – \\
+$\tau_2$ & – & 2 & 1 \\
+$\tau_3$ & 3 & – & 2 \\
+$\tau_4$ & – & 4 & 1,5 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{enumerate}[resume]
+  \item Calculez les plafonds des ressources, puis les temps de blocage $B_i$ avec NPP, PIP et OCPP/ICPP. \pts{4}
+  \item Avec OCPP, vérifiez l'ordonnançabilité par l'analyse des temps de réponse. \pts{3}
+\end{enumerate}
+
+% ---------------------------------------------------------------------------------------------
+\exo{Questions de cours}{cours}
+
+Réponses courtes et justifiées.
+\begin{enumerate}
+  \item Un noyau a un tick de 10~ms. Une tâche appelle \texttt{taskDelay(3)}. Entre quelles bornes se situe la durée
+        avant qu'elle redevienne prête ? Que faut-il demander pour attendre au moins 30~ms ? \pts{2}
+  \item Un RTOS préemptif masque les interruptions au plus 8~µs. Le processeur met 0,4~µs à se brancher sur le vecteur,
+        la sauvegarde du contexte et l'entrée dans le noyau prennent 2~µs, l'ISR utile 5~µs, la sortie du noyau
+        (ordonnancement) et la restauration du contexte 3~µs. Calculez la latence, le temps de réponse et le temps de
+        retour d'interruption, puis le délai maximal entre l'événement et le démarrage d'une tâche prioritaire réveillée
+        par l'ISR. \pts{2}
+  \item Sous Linux, deux processus SCHED\_FIFO de même priorité 80 sont prêts ; le premier exécute une boucle de calcul
+        sans fin. Le second s'exécutera-t-il ? Et s'ils étaient en SCHED\_RR ? Et si le second avait la priorité 81 ? \pts{2}
+  \item Une tâche lancée avec \texttt{chrt -f 99} sur un noyau standard présente des retards de plusieurs millisecondes
+        quand la machine reçoit un trafic réseau intense, alors qu'aucun autre processus temps réel ne tourne. Expliquez
+        et proposez deux solutions. \pts{2}
+  \item Pourquoi appeler \texttt{mlockall(MCL\_CURRENT|MCL\_FUTURE)} au démarrage d'un processus temps réel Linux ?
+        Est-ce suffisant pour la pile ? \pts{2}
+  \item Sous Xenomai, une tâche temps réel appelle \texttt{printf()} dans sa boucle. Quelle est la conséquence sur son
+        comportement temporel ? \pts{1}
+  \item Un processus utilisateur s'exécute sur un noyau Linux \emph{non préemptible}. Peut-il être préempté par un autre
+        processus utilisateur plus prioritaire ? Et pendant un appel système ? \pts{1}
+  \item Pourquoi l'algorithme LST est-il rarement implanté dans les RTOS, alors qu'il est optimal ? \pts{1}
+\end{enumerate}

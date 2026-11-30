@@ -1,0 +1,58 @@
+\chapter{Formulaire}
+\label{ch:formulaire}
+
+\section*{Modèle de tâche}
+\noindent\begin{tabularx}{\linewidth}{@{}P{4cm}L@{}}
+Activation du $k$-ième job & $r_{i,k}=\Phi_i+(k-1)T_i$ \\
+Échéance absolue & $d_{i,k}=r_{i,k}+D_i$ \\
+Temps de réponse & $R_{i,k}=f_{i,k}-r_{i,k}$ \\
+Utilisation, densité & $u_i=C_i/T_i$, \quad $U=\sum u_i$, \quad $\Delta=\sum C_i/\min(D_i,T_i)$ \\
+Hyperpériode & $H=\ppcm(T_1,\dots,T_n)$ ; simuler $[0,H]$ si $\Phi_i=0$, sinon $[0,\max\Phi_i+2H]$ \\
+Laxité & $L(t)=d-t-C_{\mathrm{rest}}(t)$ \\
+\end{tabularx}
+
+\section*{Tests d'ordonnançabilité (monoprocesseur, tâches préemptibles)}
+\noindent\begin{tabularx}{\linewidth}{@{}P{3.6cm}LP{3.4cm}@{}}
+\toprule
+Algorithme & Condition & Nature \\
+\midrule
+tous & $U\leq1$ & nécessaire \\
+RM ($D_i=T_i$) & $U\leq n(2^{1/n}-1)$ & suffisante \\
+ & \multicolumn{2}{P{10cm}}{$n=1:1$ ; $2:0{,}828$ ; $3:0{,}780$ ; $4:0{,}757$ ; $5:0{,}743$ ; $6:0{,}735$ ; $\infty:\ln2=0{,}693$} \\
+RM, tâches simplement périodiques & $U\leq1$ & nécessaire et suffisante \\
+EDF, LST ($D_i=T_i$) & $U\leq1$ & nécessaire et suffisante \\
+EDF, LST ($D_i<T_i$) & $\Delta\leq1$ & suffisante \\
+priorités fixes (RM, DM) & $R_i\leq D_i$ pour tout $i$ (RTA) & exacte (tâches synchrones) \\
+\bottomrule
+\end{tabularx}
+
+\section*{Analyse des temps de réponse (priorités fixes, $\tau_1$ la plus prioritaire)}
+\[ R_i=C_i+B_i+\sum_{j=1}^{i-1}\ceil{\frac{R_i}{T_j}}C_j ,\qquad R_i^{(0)}=C_i,\quad\text{itérer jusqu'à stabilité ou } R_i>D_i. \]
+Forme « demande » : ordonnançable s'il existe $t\leq D_i$ tel que $w_i(t)=C_i+B_i+\sum_{j<i}\ceil{t/T_j}C_j\leq t$.
+
+\section*{Serveurs}
+\noindent\begin{tabularx}{\linewidth}{@{}P{5cm}L@{}}
+Scrutation, sporadique & analysé comme une tâche périodique $(T_S,C_S)$ \\
+Ajournable (tâche moins prioritaire) & $w_i(t)=C_i+B_i+C_S+\ceil{\frac{t-C_S}{T_S}}C_S+\sum_{k<i}\ceil{\frac{t}{T_k}}C_k$ \\
+Acceptation d'une sporadique (EDF) & $\dfrac{C}{d-t}+\Delta_s\leq1-\Delta$ \\
+\end{tabularx}
+
+\section*{Temps de blocage ($\Pi(S_k)$ : plafond de $S_k$ ; $P_j<P_i$ : $\tau_j$ moins prioritaire)}
+\noindent\begin{tabularx}{\linewidth}{@{}P{2cm}L@{}}
+NPP & $B_i=\max\{\delta_{j,k}\mid P_j<P_i\}$ \\
+OCPP, ICPP & $B_i=\max\{\delta_{j,k}\mid P_j<P_i,\ \Pi(S_k)\geq P_i\}$ \\
+PIP & $B_i\leq\min\big(\sum_{j}\max_{k}\delta_{j,k},\ \sum_{k}\max_{j}\delta_{j,k}\big)$, mêmes ensembles $j,k$ que ci-dessus \\
+\end{tabularx}
+
+\section*{Interruptions}
+\noindent\begin{tabularx}{\linewidth}{@{}P{4cm}L@{}}
+Latence & masquage max des IT + branchement sur le vecteur \\
+Réponse & latence + sauvegarde du contexte + entrée noyau \\
+Retour & ordonnancement + restauration du contexte + retour d'IT \\
+Délai d'un \texttt{delay(n)} & entre $(n-1)$ et $n$ ticks avant de redevenir prête \\
+\end{tabularx}
+
+\section*{Interblocage}
+Conditions de Coffman (toutes nécessaires) : exclusion mutuelle, détention et attente, pas de préemption des
+ressources, attente circulaire. Ressources à un exemplaire : interblocage $\Leftrightarrow$ cycle dans le graphe
+d'allocation.

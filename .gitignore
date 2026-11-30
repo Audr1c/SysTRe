@@ -1,0 +1,39 @@
+# Whitelist: only the course, the games and the revision sheet are published.
+/*
+!/.gitignore
+!/README.md
+!/Cours-SysTRe.pdf
+!/Fiche-SysTRe.pdf
+!/images/
+!/cours/
+!/jeu/
+!/fiche/
+
+# Local tooling and progress
+.claude/
+__pycache__/
+jeu/jeux/.couverture_*.json
+jeu/jeux/.erreurs.json
+# Text extracted from third-party slides and exam (not ours to publish)
+jeu/.cours_*.txt
+jeu/.ds_*.txt
+
+# Build outputs (the compiled PDFs live at the root)
+cours/CoursSystre.pdf
+*.aux
+*.log
+*.out
+*.toc
+*.xdv
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.tab
+*.listing
+fiche/latex/systre/*.pdf
+
+# Working files of the sheet
+fiche/maquette-*.png
+fiche/contenu-texte.md
+fiche/schemas/exemple_lib.*
+fiche/schemas/planche-schemas.html
