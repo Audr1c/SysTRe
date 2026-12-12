@@ -128,25 +128,27 @@ réponse, double impact) ; sporadique : budget rendu à $t_e + T_S$.}
 \end{bloc}
 
 \begin{bloc}{Tests d'ordonnançabilité}{ordo}
-\formule{$U = \sum C_i/T_i \le 1$ (nécessaire) \quad $\Delta = \sum C_i/\min(D_i,T_i)$}
-\begin{optab}
-RM, $D=T$  & $U \le n(2^{1/n}-1)$ : \textbf{suffisant} seulement \\
-           & 1 · 0,828 · 0,780 · 0,757 · 0,743 · … · $\ln 2 \approx 0{,}693$ \\
-EDF, LST   & $D=T$ : $U \le 1$ nécessaire et suffisant ; $D<T$ : $\Delta \le 1$ suffisant \\
-\hc        & borne hyperbolique $\prod (u_i + 1) \le 2$
-\end{optab}
-\sub{RTA (exacte, priorités fixes) et $B_i$}
-\formule{$R_i = C_i + B_i + \sum_{j<i} \lceil R_i/T_j \rceil\, C_j$}
-\note{$R^0 = C_i$, itérer jusqu'à $R^{l+1}=R^l$ ($\le D_i$ : OK) ou $> D_i$.
-$\delta_{j,k}$ = plus longue section de $\tau_j$ (moins prioritaire) sur $S_k$ :
-NPP $\max \delta_{j,k}$ ; OCPP/ICPP $\max \{\delta_{j,k} \mid \Pi(S_k) \ge P_i\}$ (une seule) ;
-PIP $\le \min(\sum_j \max_k \delta_{j,k}, \sum_k \max_j \delta_{j,k})$.}
-\note{RM : prio $\propto 1/T$, optimal en priorités fixes si $D=T$ ; DM : $\propto 1/D$.
-EDF : échéance absolue, optimal. LST : laxité recalculée à chaque tick, égalité = garder la
-tâche en cours. RM échoue $\to$ préférer EDF (moins de préemptions).}
-\note{Simuler sur $[0, H]$ si $\Phi = 0$, sinon sur $[0, \max\Phi + 2H]$.
-Ex. DS 2020 : $(3;0{,}5)$, $(4;2)$, $(6;1)$ : $U = 0{,}833 > 0{,}780$ $\to$ RM ne conclut pas ;
-$U \le 1$ $\to$ EDF et LST conviennent.}
+\formule{$U = \sum C_i/T_i$ \qquad $\Delta = \sum C_i/\min(D_i,T_i)$}
+\vspace{1.5mm}
+\formule{Liu-Layland $U_n = n(2^{1/n}-1)$ : 1 · 0,83 · 0,78 · 0,76 · 0,74 … $\to \ln 2 \approx 0{,}69$}
+\vspace{1.5mm}
+\note{$U \le 1$ : \textbf{nécessaire} pour tous les algorithmes.}
+\vspace{1.5mm}
+\begin{coches}{1}
+               & suffisant & égalité \\ \hline
+RM, $D=T$      & $U \le U_n$ & même $T$ : plus petit indice \\
+DM, $D\le T$   & RTA $\downarrow$ & même $D$ : plus petit indice \\
+EDF, $D=T$     & $U \le 1$ (N et S) & même $d$ : garder en cours \\
+EDF, $D<T$     & $\Delta \le 1$ & même $d$ : garder en cours \\
+LST            & comme EDF & même $L$ : en cours, puis plus petit indice
+\end{coches}
+\vspace{2.5mm}
+\formule{RTA (RM, DM, exact) : $R_i = C_i + \sum_{j<i} \left\lceil R_i/T_j \right\rceil C_j \le D_i$}
+\note{$R^0 = C_i$, itérer jusqu'à $R$ stable ; $> D_i$ : échec.}
+\vspace{2.5mm}
+\formule{LST : $L_i(t) = d_i - t - C_{\mathrm{rest},i}(t)$ ; plus petite $L_i$ élue}
+\note{Recalcul des $L_i$ à chaque tick, activation et fin de job.}
+\vspace{2.5mm}
 \piege{$U$ > borne = « ne conclut pas », pas « non ordonnançable » ; borne invalide si $D<T$ ;
 numéroter par \textbf{priorité}, pas par l'indice de l'énoncé.}
 \end{bloc}
